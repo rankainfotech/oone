@@ -253,8 +253,8 @@ export function profitAndLoss(ledgers, lines, start, end, lineDatesByVoucher) {
   for (const l of ledgers) {
     const info = groupInfo(l.group_key);
     const net = byLedger[l.id] || 0;
-    if (info.nature === "income" && net < 0) { income.push({ name: l.name, amount: -net }); totalIncome += -net; }
-    if (info.nature === "expense" && net > 0) { expense.push({ name: l.name, amount: net }); totalExpense += net; }
+    if (info.nature === "income" && net !== 0) { income.push({ name: l.name, amount: -net }); totalIncome += -net; }      // a debit balance here (e.g. Sales Returns) is a negative income
+    if (info.nature === "expense" && net !== 0) { expense.push({ name: l.name, amount: net }); totalExpense += net; }    // a credit balance here (e.g. Purchase Returns) is a negative expense
   }
   totalIncome = round2(totalIncome); totalExpense = round2(totalExpense);
   return { income, expense, totalIncome, totalExpense, netProfit: round2(totalIncome - totalExpense) };
@@ -1097,5 +1097,101 @@ export function buildBackupSheets({ business, ledgers, items, vouchers, lines, a
     Settlements: [["Bill no.", "Settled by", "Amount"], ...allocations.map((a) => [vById[a.invoice_voucher_id]?.voucher_no || "", vById[a.source_voucher_id]?.voucher_no || "", Number(a.amount) || 0])],
     Timesheets: [["Date", "Project", "Task", "Person", "Hours", "Billable", "Customer", "Notes"], ...timesheets.map((t) => [t.tdate, t.project || "", t.task || "", t.user_name || "", Number(t.hours) || 0, t.billable ? "Yes" : "No", lName[t.customer_ledger_id] || "", t.notes || ""])],
     "Bank statement rows": [["Date", "Bank", "Description", "Reference", "Debit", "Credit", "Status"], ...bankRows.map((r) => [r.txn_date, lName[r.bank_ledger_id] || "", r.description || "", r.reference || "", Number(r.debit) || 0, Number(r.credit) || 0, r.status])],
+  };
+}
+
+// ======================= GST payable (from the GST ledgers' real entries) =======================
+const GST_HEADS = [["CGST", "cgst_out", "cgst_in"], ["SGST", "sgst_out", "sgst_in"], ["IGST", "igst_out", "igst_in"]];
+/**
+ * Output GST - Input GST for a period, worked out from the entries posted to the GST ledgers.
+ * Output = credits less debits on the "GST output" ledgers; Input = debits less credits on the "GST input" ledgers.
+ * A positive net is payable; a negative net is a credit (input exceeds output).
+ */
+export function gstPayable(ledgers, lines, vouchers, from, to) {
+  const mv = ledgerMovements(lines, vouchers, from, to);
+  const bySys = Object.fromEntries(ledgers.filter((l) => l.system_key).map((l) => [l.system_key, l]));
+  const heads = GST_HEADS.map(([head, outKey, inKey]) => {
+    const o = bySys[outKey], i = bySys[inKey];
+    const output = o ? round2((mv[o.id]?.credit || 0) - (mv[o.id]?.debit || 0)) : 0;
+    const input = i ? round2((mv[i.id]?.debit || 0) - (mv[i.id]?.credit || 0)) : 0;
+    return { head, outputLedger: o ? { id: o.id, name: o.name } : null, inputLedger: i ? { id: i.id, name: i.name } : null, output, input, net: round2(output - input) };
+  });
+  const sum = (k) => round2(heads.reduce((s, h) => s + h[k], 0));
+  const net = sum("net");
+  return { heads, output: sum("output"), input: sum("input"), net, payable: net > 0 ? net : 0, credit: net < 0 ? -net : 0 };
+}
+
+// ======================= entity types and the financial statements =======================
+export const ENTITY_TYPES = [
+  { key: "proprietorship", name: "Individual / Proprietorship", capital: "Proprietor's Capital Account", plTitle: "Profit & Loss Account", profit: "Net Profit", loss: "Net Loss", yearProfit: "Add: Net profit for the year", yearLoss: "Less: Net loss for the year", bf: "Profit & Loss A/c (brought forward)" },
+  { key: "huf", name: "HUF", capital: "HUF Capital Account", plTitle: "Profit & Loss Account", profit: "Net Profit", loss: "Net Loss", yearProfit: "Add: Net profit for the year", yearLoss: "Less: Net loss for the year", bf: "Profit & Loss A/c (brought forward)" },
+  { key: "partnership", name: "Partnership Firm", capital: "Partners' Capital Accounts", plTitle: "Profit & Loss Account", profit: "Net Profit (transferable to partners)", loss: "Net Loss (borne by partners)", yearProfit: "Add: Net profit for the year", yearLoss: "Less: Net loss for the year", bf: "Partners' Current Accounts — profit brought forward" },
+  { key: "llp", name: "LLP", capital: "Partners' Contribution & Current Accounts", plTitle: "Profit & Loss Account", profit: "Net Profit (transferable to partners)", loss: "Net Loss (borne by partners)", yearProfit: "Add: Net profit for the year", yearLoss: "Less: Net loss for the year", bf: "Partners' Current Accounts — profit brought forward" },
+  { key: "pvt_ltd", name: "Private Limited Company", capital: "Share Capital", plTitle: "Statement of Profit and Loss", profit: "Profit for the year", loss: "Loss for the year", yearProfit: "Profit for the year", yearLoss: "Loss for the year", bf: "Reserves & Surplus (brought forward)" },
+  { key: "public_ltd", name: "Public Limited Company", capital: "Share Capital", plTitle: "Statement of Profit and Loss", profit: "Profit for the year", loss: "Loss for the year", yearProfit: "Profit for the year", yearLoss: "Loss for the year", bf: "Reserves & Surplus (brought forward)" },
+  { key: "trust", name: "Trust", capital: "Corpus / Trust Funds", plTitle: "Income & Expenditure Account", profit: "Surplus (excess of income over expenditure)", loss: "Deficit (excess of expenditure over income)", yearProfit: "Add: Surplus for the year", yearLoss: "Less: Deficit for the year", bf: "Surplus / (Deficit) brought forward" },
+  { key: "society", name: "Society", capital: "General Fund / Corpus", plTitle: "Income & Expenditure Account", profit: "Surplus (excess of income over expenditure)", loss: "Deficit (excess of expenditure over income)", yearProfit: "Add: Surplus for the year", yearLoss: "Less: Deficit for the year", bf: "Surplus / (Deficit) brought forward" },
+  { key: "other", name: "Other", capital: "Capital Account", plTitle: "Profit & Loss Account", profit: "Net Profit", loss: "Net Loss", yearProfit: "Add: Net profit for the year", yearLoss: "Less: Net loss for the year", bf: "Profit & Loss A/c (brought forward)" },
+];
+export const entityInfo = (key) => ENTITY_TYPES.find((e) => e.key === key) || ENTITY_TYPES[ENTITY_TYPES.length - 1];
+
+/** Same day one year earlier (29 Feb becomes 28 Feb). */
+export function shiftYear(iso, n) {
+  const [y, m, d] = iso.split("-").map(Number); const ny = y + n;
+  return `${ny}-${pad2(m)}-${pad2(Math.min(d, lastDayOf(ny, m)))}`;
+}
+
+const PL_SECTIONS = { sales: ["sales_accounts", "direct_income"], cost: ["purchase_accounts", "direct_expenses"], indirectIncome: ["indirect_income"], indirectExp: ["indirect_expenses"] };
+const BS_LIABILITY_GROUPS = ["capital_account", "loans_liability", "current_liabilities", "duties_taxes", "sundry_creditors"];
+const BS_ASSET_GROUPS = ["fixed_assets", "investments", "stock_in_hand", "sundry_debtors", "loans_advances", "cash_in_hand", "bank_accounts"];
+
+/**
+ * Profit & Loss and Balance Sheet for a period, with the group → ledger breakup, an optional previous period,
+ * and labels that follow the entity type. The Balance Sheet is built so that it always balances when the Trial
+ * Balance does: the result brought forward is everything earlier than this year (including opening balances of
+ * income and expense ledgers), and the year's result is shown on its own line.
+ */
+export function buildStatements({ ledgers, lines, vouchers, from, to, prevFrom = null, prevTo = null, entityType }) {
+  const entity = entityInfo(entityType);
+  const dates = Object.fromEntries(vouchers.map((v) => [v.id, v.vdate]));
+  const hasPrev = !!(prevFrom && prevTo);
+  const periods = { cur: { from, to }, ...(hasPrev ? { prev: { from: prevFrom, to: prevTo } } : {}) };
+  const nat = (l) => groupInfo(l.group_key).nature;
+  const data = {};
+  for (const [k, p] of Object.entries(periods)) {
+    const mv = ledgerMovements(lines, vouchers, p.from, p.to);
+    const bal = Object.fromEntries(computeLedgerBalances(ledgers, lines, p.to, dates).map((b) => [b.ledgerId, b.net]));
+    const yearVal = {}, bsVal = {}; let cum = 0, year = 0;
+    for (const l of ledgers) {
+      const n = nat(l); const m = mv[l.id] || { debit: 0, credit: 0 };
+      if (n === "income") { yearVal[l.id] = round2(m.credit - m.debit); cum += -(bal[l.id] || 0); year += yearVal[l.id]; }
+      else if (n === "expense") { yearVal[l.id] = round2(m.debit - m.credit); cum -= (bal[l.id] || 0); year -= yearVal[l.id]; }
+      else if (n === "liability") bsVal[l.id] = round2(-(bal[l.id] || 0));
+      else bsVal[l.id] = round2(bal[l.id] || 0);
+    }
+    data[k] = { yearVal, bsVal, year: round2(year), bf: round2(cum - year) };
+  }
+  const val = (map, id, k) => (data[k] ? map[id] || 0 : 0);
+  const mkGroup = (key, pick) => {
+    const lg = ledgers.filter((l) => l.group_key === key).map((l) => ({ id: l.id, name: l.name, cur: val(data.cur[pick], l.id, "cur"), prev: hasPrev ? val(data.prev[pick], l.id, "prev") : 0 }))
+      .filter((x) => x.cur !== 0 || x.prev !== 0).sort((a, b) => a.name.localeCompare(b.name));
+    if (!lg.length) return null;
+    return { key, name: key === "capital_account" ? entity.capital : groupInfo(key).name, ledgers: lg, cur: round2(lg.reduce((s, x) => s + x.cur, 0)), prev: round2(lg.reduce((s, x) => s + x.prev, 0)) };
+  };
+  const secs = Object.fromEntries(Object.entries(PL_SECTIONS).map(([sec, keys]) => [sec, keys.map((k) => mkGroup(k, "yearVal")).filter(Boolean)]));
+  const tot = (groups, f) => round2(groups.reduce((s, g) => s + g[f], 0));
+  const two = (f) => ({ cur: f("cur"), prev: hasPrev ? f("prev") : 0 });
+  const sales = two((f) => tot(secs.sales, f)), cost = two((f) => tot(secs.cost, f)), indInc = two((f) => tot(secs.indirectIncome, f)), indExp = two((f) => tot(secs.indirectExp, f));
+  const grossProfit = two((f) => round2(sales[f] - cost[f]));
+  const netResult = two((f) => round2(grossProfit[f] + indInc[f] - indExp[f]));
+  const liabilities = BS_LIABILITY_GROUPS.map((k) => mkGroup(k, "bsVal")).filter(Boolean);
+  const assets = BS_ASSET_GROUPS.map((k) => mkGroup(k, "bsVal")).filter(Boolean);
+  const bf = two((f) => data[f].bf), yr = two((f) => data[f].year);
+  const totalLiab = two((f) => round2(tot(liabilities, f) + bf[f] + yr[f])), totalAssets = two((f) => tot(assets, f));
+  let note = 0; [...liabilities, ...assets, ...Object.values(secs).flat()].forEach((g) => { g.note = ++note; });
+  return {
+    entity, hasPrev, periods,
+    pl: { sections: secs, totals: { sales, cost, grossProfit, indirectIncome: indInc, indirectExpenses: indExp, netResult } },
+    bs: { liabilities, assets, bf, year: yr, totals: { liabilities: totalLiab, assets: totalAssets }, balanced: { cur: Math.abs(totalLiab.cur - totalAssets.cur) < 0.01, prev: !hasPrev || Math.abs(totalLiab.prev - totalAssets.prev) < 0.01 } },
   };
 }

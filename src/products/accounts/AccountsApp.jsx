@@ -19,12 +19,13 @@ import BankingScreen from "./Banking";
 import { GstReport, AgeingReport, RegisterReport } from "./ReportsExtra";
 import { generateDueRecurring } from "./recurring";
 import { downloadBackup } from "./backup";
+import Statements from "./Statements";
 import { ItemForm, emptyItem } from "./ItemForm";
 import { LedgerForm, emptyLedger } from "./LedgerForm";
 import {
   computeInvoiceTotals, buildSalesInvoiceLines, buildPurchaseInvoiceLines,
   buildReceiptLines, buildPaymentLines, trialBalance, profitAndLoss, balanceSheet,
-  LEDGER_GROUPS, groupInfo, round2, dueRecurringDates, suggestExpenseLedger, confidenceLabel,
+  LEDGER_GROUPS, groupInfo, round2, ENTITY_TYPES, dueRecurringDates, suggestExpenseLedger, confidenceLabel,
 } from "./calc";
 
 const FONT_STYLE = `
@@ -48,6 +49,10 @@ export default function AccountsApp() {
   const [bootError, setBootError] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [pendingOpen, setPendingOpen] = useState(null);
+  const [navTick, setNavTick] = useState(0);
+  const [dataReady, setDataReady] = useState(false);
+  const [dataLoading, setDataLoading] = useState(false);
+  const [showLoader, setShowLoader] = useState(false);
   const [voucherItems, setVoucherItems] = useState([]);
 
   // data caches for the current business
@@ -98,14 +103,23 @@ export default function AccountsApp() {
 
   const loadBusinessData = async () => {
     if (!businessId) return;
+    setDataLoading(true);
+    try {
     const [l, i, v, ln, al, vi] = await Promise.all([
       api.fetchLedgers(businessId), api.fetchItems(businessId), api.fetchVouchers(businessId),
       api.fetchVoucherLines(businessId), api.fetchAllocations(businessId),
       api.fetchAllVoucherItems(businessId).catch(() => []),     // only needed for the inventory register
     ]);
     setLedgers(l); setItems(i); setVouchers(v); setLines(ln); setAllocations(al); setVoucherItems(vi);
+    setDataReady(true);
+    } catch (e) { setDataReady(true); showToast?.(`Could not refresh your data: ${e.message}`); }
+    finally { setDataLoading(false); }
   };
-  useEffect(() => { loadBusinessData(); }, [businessId]);
+  useEffect(() => { setDataReady(false); loadBusinessData(); }, [businessId]);
+  // a slow refresh shows the OONE animation, but a quick one does not flicker
+  useEffect(() => { if (!dataLoading) { setShowLoader(false); return undefined; } const t = setTimeout(() => setShowLoader(true), 250); return () => clearTimeout(t); }, [dataLoading]);
+  // every menu click goes to its page and refreshes it, even when that page is already open
+  const go = (id) => { setScreen(id); setNavTick((t) => t + 1); setMenuOpen(false); loadBusinessData(); };
 
   const startTrial = async () => {
     await api.startAccountsTrial(tenant.id);
@@ -131,7 +145,7 @@ export default function AccountsApp() {
   }
 
   if (session === undefined || !profile || entitlement === undefined) {
-    return <div className="min-h-screen flex items-center justify-center font-body text-gray-400"><style>{FONT_STYLE}</style>Loading…</div>;
+    return <><style>{FONT_STYLE}</style><OoneLoader /></>;
   }
 
   if (!entitlement || entitlement.status === "suspended") {
@@ -210,7 +224,7 @@ export default function AccountsApp() {
         </div>
         <nav className="flex-1 py-3">
           {navItems.map(({ id, label, icon: Icon }) => (
-            <button key={id} onClick={() => { setScreen(id); setMenuOpen(false); }} className={`w-full flex items-center gap-3 px-5 py-2.5 text-sm transition-colors ${screen === id ? "bg-gray-100 font-medium border-r-2 border-black" : "text-gray-500 hover:bg-gray-50"}`}>
+            <button key={id} onClick={() => go(id)} className={`w-full flex items-center gap-3 px-5 py-2.5 text-sm transition-colors ${screen === id ? "bg-gray-100 font-medium border-r-2 border-black" : "text-gray-500 hover:bg-gray-50"}`}>
               <Icon size={17} className="shrink-0" /><span>{label}</span>
             </button>
           ))}
@@ -225,7 +239,9 @@ export default function AccountsApp() {
           <button aria-label="Open menu" aria-expanded={menuOpen} onClick={() => setMenuOpen((o) => !o)} className="md:hidden -ml-1 p-1.5 rounded hover:bg-gray-100"><Menu size={22} /></button>
           <span className="font-display text-lg">{navItems.find((n) => n.id === screen)?.label}</span>
         </div>
-        <main className="max-w-6xl mx-auto px-4 pt-5 pb-10">
+        <main key={`${screen}-${navTick}`} className="max-w-6xl mx-auto px-4 pt-5 pb-10">
+          {!dataReady && <OoneLoader fullscreen={false} />}
+          {dataReady && <>
           {screen === "dashboard" && <Dashboard ledgers={ledgers} items={items} lines={lines} vouchers={vouchers} voucherItems={voucherItems} business={business} onOpenVoucher={openVoucher} onNavigate={setScreen} />}
           {screen === "ledgers" && <LedgersScreen ledgers={ledgers} items={items} vouchers={vouchers} lines={lines} business={business} businessId={businessId} reload={loadBusinessData} showToast={showToast} onOpenLightbox={setLightboxUrl} />}
           {screen === "sales" && <SalesScreen pendingOpen={pendingOpen} clearPending={() => setPendingOpen(null)} goSettings={() => setScreen("settings")} businessId={businessId} ledgers={ledgers} items={items} vouchers={vouchers} lines={lines} allocations={allocations} business={business} reload={loadBusinessData} showToast={showToast} onOpenLightbox={setLightboxUrl} />}
@@ -237,7 +253,9 @@ export default function AccountsApp() {
           {screen === "reports" && <ReportsScreen ledgers={ledgers} lines={lines} vouchers={vouchers} allocations={allocations} business={business} onOpenVoucher={openVoucher} />}
           {screen === "settings" && <SettingsScreen business={business} businessId={businessId} showToast={showToast} reloadBusinesses={loadBusinesses} />}
           {screen === "profile" && <BusinessProfileScreen business={business} reload={loadBusinesses} showToast={showToast} />}
+        </>}
         </main>
+        {dataReady && showLoader && <OoneLoader />}
       </div>
 
     </div>
@@ -330,6 +348,19 @@ function AccountsAuth() {
 /* ============ Business setup ============ */
 function emptyBusiness() { return { name: "", office_no: "", building_name: "", street_name: "", city: "", state: "", country: "India", pin_code: "", mobile: "", email: "", gst_applicable: false, gstin: "", pan: "", books_start_date: todayISO().slice(0, 4) + "-04-01" }; }
 
+/** Type of entity: decides the wording of the Profit & Loss and Balance Sheet. */
+function EntityTypeSelect({ value, onChange }) {
+  return (
+    <>
+      <select aria-label="Type of entity" className={inputCls} value={value || ""} onChange={(e) => onChange(e.target.value)}>
+        <option value="">Select the type…</option>
+        {ENTITY_TYPES.map((e) => <option key={e.key} value={e.key}>{e.name}</option>)}
+      </select>
+      <p className="text-[11px] text-gray-400 mt-1">The Profit & Loss and Balance Sheet use wording to suit this (for example Partners' Capital, Share Capital or Income & Expenditure).</p>
+    </>
+  );
+}
+
 function CreateBusinessScreen({ onCreated, onCancel }) {
   const [b, setB] = useState(emptyBusiness());
   const [err, setErr] = useState(""); const [saving, setSaving] = useState(false);
@@ -338,7 +369,7 @@ function CreateBusinessScreen({ onCreated, onCancel }) {
     setErr("");
     if (!b.name.trim()) { setErr("Business name is required."); return; }
     setSaving(true);
-    try { const id = await api.createBusiness(b); onCreated(id); }
+    try { const id = await api.createBusiness(b); if (b.entity_type) { try { await api.updateBusiness(id, { entity_type: b.entity_type }); } catch { /* can be set later in the Business Profile */ } } onCreated(id); }
     catch (e) { setErr(e.message); }
     finally { setSaving(false); }
   };
@@ -352,6 +383,7 @@ function CreateBusinessScreen({ onCreated, onCancel }) {
         <div className="bg-white border border-gray-200 rounded-xl p-6 space-y-4">
           <PhotoPicker label="Company logo" value={b.logo} onChange={(v) => set("logo", v)} />
           <Field label="Company name *"><input className={inputCls} value={b.name} onChange={(e) => set("name", e.target.value)} /></Field>
+          <Field label="Type of entity"><EntityTypeSelect value={b.entity_type} onChange={(v) => set("entity_type", v)} /></Field>
           <div className="grid grid-cols-2 gap-3">
             <Field label="Office No."><input className={inputCls} value={b.office_no} onChange={(e) => set("office_no", e.target.value)} /></Field>
             <Field label="Building Name"><input className={inputCls} value={b.building_name} onChange={(e) => set("building_name", e.target.value)} /></Field>
@@ -624,6 +656,19 @@ function RecurringTab({ templates, ledgers, businessId, settings, reload, showTo
               <td className="py-2.5 pr-2 text-right tabnum">{inr(t.total)}</td><td className="py-2.5 text-right" onClick={(e) => e.stopPropagation()}><button aria-label={`Stop repeating ${t.voucher_no}`} onClick={() => stop(t)} className="text-xs text-gray-500 underline">Stop</button></td>
             </tr>); })}</tbody></table>
       )}
+    </div>
+  );
+}
+
+/** The OONE logo, animated, shown while a page or its data is loading. */
+function OoneLoader({ label = "Loading", fullscreen = true }) {
+  return (
+    <div role="status" aria-label={label} className={fullscreen ? "fixed inset-0 z-[100] flex items-center justify-center bg-white/85 backdrop-blur-sm" : "flex items-center justify-center py-24"}>
+      <style>{"@keyframes oone-pulse{0%,100%{transform:scale(.92);opacity:.6}50%{transform:scale(1.1);opacity:1}} @keyframes oone-ring{to{transform:rotate(360deg)}}"}</style>
+      <div className="relative flex items-center justify-center w-28 h-28">
+        <div className="absolute inset-0 rounded-full border-2 border-gray-200 border-t-black" style={{ animation: "oone-ring 1s linear infinite" }} />
+        <img src={LOGO_DATA_URI} alt="" className="h-10" style={{ animation: "oone-pulse 1.4s ease-in-out infinite" }} />
+      </div>
     </div>
   );
 }
@@ -948,7 +993,7 @@ function PurchasesScreen({ businessId, ledgers, items, vouchers, lines, allocati
 
 /* ============ Reports ============ */
 function ReportsScreen({ ledgers, lines, vouchers, allocations = [], business, onOpenVoucher }) {
-  const [report, setReport] = useState("trial");
+  const [report, setReport] = useState(null);
   const [asOf, setAsOf] = useState(todayISO());
   const lineDates = useMemo(() => Object.fromEntries(vouchers.map((v) => [v.id, v.vdate])), [vouchers]);
   const booksStart = business?.books_start_date || todayISO().slice(0, 4) + "-04-01";
@@ -957,16 +1002,34 @@ function ReportsScreen({ ledgers, lines, vouchers, allocations = [], business, o
   const pl = useMemo(() => profitAndLoss(ledgers, lines, booksStart, asOf, lineDates), [ledgers, lines, booksStart, asOf, lineDates]);
   const bs = useMemo(() => balanceSheet(ledgers, lines, asOf, booksStart, lineDates), [ledgers, lines, asOf, booksStart, lineDates]);
 
+  const BOXES = [
+    ["Financial statements", [["trial", "Trial Balance", "Every ledger's debit and credit balance"], ["pl", "Profit & Loss", "Income, expenses and the profit for the year"], ["bs", "Balance Sheet", "What the business owns and what it owes"]]],
+    ["GST & taxes", [["gst", "GST", "Output tax, input credit and the net GST payable"]]],
+    ["Sales & customers", [["sales", "Sales by salesperson", "Sold, collected and still to collect, per salesperson"], ["sreg", "Sales register", "Every sales bill and credit note"], ["recv", "Receivable ageing", "Who owes you, how overdue, and who to chase first"]]],
+    ["Purchases & vendors", [["preg", "Purchase register", "Every purchase bill and debit note"], ["pay", "Payable ageing", "What you owe vendors, by how overdue"]]],
+  ];
+  const current = BOXES.flatMap(([, rs]) => rs).find(([k]) => k === report);
+  if (!report) return (
+    <div>
+      {BOXES.map(([group, rs]) => (
+        <div key={group} className="mb-6">
+          <h3 className="text-xs uppercase tracking-wide text-gray-400 mb-2">{group}</h3>
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {rs.map(([k, title, desc]) => (
+              <button key={k} aria-label={title} onClick={() => setReport(k)} className="text-left bg-white border border-gray-200 hover:border-black rounded-lg p-4 transition-colors">
+                <div className="font-display text-base">{title}</div><div className="text-xs text-gray-500 mt-1">{desc}</div>
+              </button>
+            ))}
+          </div>
+        </div>
+      ))}
+      <p className="text-[11px] text-gray-400">TDS and TCS reports are not available yet.</p>
+    </div>
+  );
+
   return (
     <div>
-      <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
-        <div className="flex gap-x-4 gap-y-2 flex-wrap text-sm">
-          {[["trial", "Trial Balance"], ["pl", "Profit & Loss"], ["bs", "Balance Sheet"], ["sales", "Sales by salesperson"], ["gst", "GST"], ["recv", "Receivable ageing"], ["pay", "Payable ageing"], ["sreg", "Sales register"], ["preg", "Purchase register"]].map(([k, l]) => (
-            <button key={k} onClick={() => setReport(k)} className={report === k ? "font-semibold border-b-2 border-black pb-1" : "text-gray-400 pb-1"}>{l}</button>
-          ))}
-        </div>
-        {["trial", "pl", "bs"].includes(report) && <input type="date" aria-label="As at date" className={inputCls + " !w-auto"} value={asOf} onChange={(e) => setAsOf(e.target.value)} />}
-      </div>
+      <BackHeader title={current ? current[1] : "Report"} onBack={() => setReport(null)} right={report === "trial" ? <input type="date" aria-label="As at date" className={inputCls + " !w-auto"} value={asOf} onChange={(e) => setAsOf(e.target.value)} /> : null} />
 
       {report === "trial" && (
         <div>
@@ -978,29 +1041,13 @@ function ReportsScreen({ ledgers, lines, vouchers, allocations = [], business, o
           <p className={`text-xs mt-2 ${tb.balanced ? "text-green-600" : "text-red-600"}`}>{tb.balanced ? "✓ Balanced" : "⚠ Not balanced — this should never happen; please report it."}</p>
         </div>
       )}
-      {report === "pl" && (
-        <div className="grid sm:grid-cols-2 gap-6">
-          <div><h3 className="font-display text-base mb-2">Income</h3>{pl.income.map((r) => <div key={r.name} className="flex justify-between text-sm py-1"><span>{r.name}</span><span className="tabnum">{inr(r.amount)}</span></div>)}<div className="flex justify-between font-semibold border-t border-gray-200 pt-1 mt-1"><span>Total Income</span><span className="tabnum">{inr(pl.totalIncome)}</span></div></div>
-          <div><h3 className="font-display text-base mb-2">Expenses</h3>{pl.expense.map((r) => <div key={r.name} className="flex justify-between text-sm py-1"><span>{r.name}</span><span className="tabnum">{inr(r.amount)}</span></div>)}<div className="flex justify-between font-semibold border-t border-gray-200 pt-1 mt-1"><span>Total Expenses</span><span className="tabnum">{inr(pl.totalExpense)}</span></div></div>
-          <div className="sm:col-span-2 bg-gray-50 rounded p-3 flex justify-between font-semibold"><span>Net Profit</span><span className="tabnum">{inr(pl.netProfit)}</span></div>
-        </div>
-      )}
-      {report === "bs" && (
-        <div>
-          <div className="grid sm:grid-cols-2 gap-6">
-            <div><h3 className="font-display text-base mb-2">Assets</h3>{bs.assets.map((r) => <div key={r.name} className="flex justify-between text-sm py-1"><span>{r.name}</span><span className="tabnum">{inr(r.amount)}</span></div>)}<div className="flex justify-between font-semibold border-t border-gray-200 pt-1 mt-1"><span>Total Assets</span><span className="tabnum">{inr(bs.totalAssets)}</span></div></div>
-            <div><h3 className="font-display text-base mb-2">Liabilities & Capital</h3>{bs.liabilities.map((r) => <div key={r.name} className="flex justify-between text-sm py-1"><span>{r.name}</span><span className="tabnum">{inr(r.amount)}</span></div>)}<div className="flex justify-between font-semibold border-t border-gray-200 pt-1 mt-1"><span>Total</span><span className="tabnum">{inr(bs.totalLiabilities)}</span></div></div>
-          </div>
-          <p className={`text-xs mt-3 ${bs.balanced ? "text-green-600" : "text-red-600"}`}>{bs.balanced ? "✓ Balance Sheet balances" : "⚠ Does not balance — this should never happen; please report it."}</p>
-        </div>
-      )}
+      {(report === "pl" || report === "bs") && <Statements kind={report} ledgers={ledgers} lines={lines} vouchers={vouchers} business={business} />}
       {report === "gst" && <GstReport vouchers={vouchers} ledgers={ledgers} />}
       {report === "recv" && <AgeingReport kind="receivable" vouchers={vouchers} allocations={allocations} ledgers={ledgers} lines={lines} />}
       {report === "pay" && <AgeingReport kind="payable" vouchers={vouchers} allocations={allocations} ledgers={ledgers} lines={lines} />}
       {report === "sreg" && <RegisterReport side="sales" vouchers={vouchers} ledgers={ledgers} />}
       {report === "preg" && <RegisterReport side="purchase" vouchers={vouchers} ledgers={ledgers} />}
       {report === "sales" && <SalesBySalesperson vouchers={vouchers} allocations={allocations} ledgers={ledgers} onOpenVoucher={onOpenVoucher} />}
-      <p className="text-[11px] text-gray-400 mt-6">TDS and TCS reports are not available yet.</p>
     </div>
   );
 }
@@ -1013,9 +1060,14 @@ function BusinessProfileScreen({ business, reload, showToast }) {
   const save = async () => {
     try {
       await api.updateBusiness(business.id, { name: b.name, logo: b.logo, office_no: b.office_no, building_name: b.building_name, street_name: b.street_name,
-        city: b.city, state: b.state, country: b.country, pin_code: b.pin_code, mobile: b.mobile, email: b.email, gst_applicable: b.gst_applicable, gstin: b.gstin, pan: b.pan });
+        city: b.city, state: b.state, country: b.country, pin_code: b.pin_code, mobile: b.mobile, email: b.email, gst_applicable: b.gst_applicable, gstin: b.gstin, pan: b.pan, entity_type: b.entity_type || null });
       await reload(); showToast("Saved");
-    } catch (e) { showToast(e.message); }
+    } catch (e) {
+      if (/entity_type/i.test(e.message)) {          // the new column has not been added yet: save everything else
+        try { await api.updateBusiness(business.id, { name: b.name, logo: b.logo, office_no: b.office_no, building_name: b.building_name, street_name: b.street_name, city: b.city, state: b.state, country: b.country, pin_code: b.pin_code, mobile: b.mobile, email: b.email, gst_applicable: b.gst_applicable, gstin: b.gstin, pan: b.pan }); await reload(); showToast("Saved. The entity type could not be saved yet: please run migration 017 in Supabase."); }
+        catch (e2) { showToast(e2.message); }
+      } else showToast(e.message);
+    }
   };
   return (
     <div className="max-w-lg">
@@ -1023,6 +1075,7 @@ function BusinessProfileScreen({ business, reload, showToast }) {
       <div className="bg-white border border-gray-200 rounded-lg p-5 space-y-4">
         <PhotoPicker label="Logo" value={b.logo} onChange={(v) => set("logo", v)} />
         <Field label="Company name"><input className={inputCls} value={b.name} onChange={(e) => set("name", e.target.value)} /></Field>
+        <Field label="Type of entity"><EntityTypeSelect value={b.entity_type} onChange={(v) => set("entity_type", v)} /></Field>
         <div className="grid grid-cols-2 gap-3">
           <Field label="Mobile"><input className={inputCls} value={b.mobile || ""} onChange={(e) => set("mobile", e.target.value)} /></Field>
           <Field label="Email"><input className={inputCls} value={b.email || ""} onChange={(e) => set("email", e.target.value)} /></Field>

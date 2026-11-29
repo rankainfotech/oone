@@ -2,7 +2,7 @@ import React, { useState, useMemo } from "react";
 import { Search } from "lucide-react";
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, PieChart, Pie, Cell } from "recharts";
 import { inr, inputCls, BackHeader } from "../../shared";
-import { computeLedgerBalances, groupInfo, round2, monthlySeries, expenseBreakdown, stockRegister, cashFlowStatement, ledgerMovements, searchAccounts, VOUCHER_LABELS } from "./calc";
+import { computeLedgerBalances, groupInfo, round2, monthlySeries, expenseBreakdown, stockRegister, cashFlowStatement, ledgerMovements, searchAccounts, gstPayable, VOUCHER_LABELS } from "./calc";
 import { PeriodBar, initialPeriod, periodLabel } from "./PeriodBar";
 import LedgerView from "./LedgerView";
 
@@ -31,21 +31,13 @@ export default function Dashboard({ ledgers, items = [], lines, vouchers, vouche
   const stock = useMemo(() => stockRegister(items, voucherItems, vouchers, to), [items, voucherItems, vouchers, to]);
   const cf = useMemo(() => cashFlowStatement(ledgers, lines, vouchers, from, to), [ledgers, lines, vouchers, from, to]);
 
-  const finalIn = (type) => vouchers.filter((v) => v.vtype === type && (v.meta?.status ?? "final") !== "draft" && (!from || v.vdate >= from) && (!to || v.vdate <= to));
-  const partyRows = (list, notes = []) => {
-    const by = {};
-    const row = (id) => (by[id] = by[id] || { id, name: ledgers.find((l) => l.id === id)?.name || "—", amount: 0, count: 0 });
-    for (const v of list) { const r = row(v.party_ledger_id); r.amount = round2(r.amount + (Number(v.subtotal) || 0)); r.count += 1; }
-    for (const v of notes) { const r = row(v.party_ledger_id); r.amount = round2(r.amount - (Number(v.subtotal) || 0)); }   // credit / debit notes reduce it
-    return Object.values(by).filter((r) => Math.abs(r.amount) > 0.004 || r.count).sort((a, b) => b.amount - a.amount);
-  };
-  const salesRows = useMemo(() => partyRows(finalIn("sales_invoice"), finalIn("credit_note")), [vouchers, ledgers, from, to]);
-  const purchaseRows = useMemo(() => partyRows(finalIn("purchase_invoice"), finalIn("debit_note")), [vouchers, ledgers, from, to]);
+  const gst = useMemo(() => gstPayable(ledgers, lines, vouchers, from, to), [ledgers, lines, vouchers, from, to]);
 
   const mv = useMemo(() => ledgerMovements(lines, vouchers, from, to), [lines, vouchers, from, to]);
-  const incomeRows = ledgers.filter((l) => groupInfo(l.group_key).nature === "income").map((l) => ({ id: l.id, name: l.name, amount: round2((mv[l.id]?.credit || 0) - (mv[l.id]?.debit || 0)) })).filter((r) => r.amount > 0.005).sort((a, b) => b.amount - a.amount);
+  const incomeRows = ledgers.filter((l) => groupInfo(l.group_key).nature === "income").map((l) => ({ id: l.id, name: l.name, amount: round2((mv[l.id]?.credit || 0) - (mv[l.id]?.debit || 0)) })).filter((r) => Math.abs(r.amount) > 0.005).sort((a, b) => b.amount - a.amount);
+  const expenseAll = ledgers.filter((l) => groupInfo(l.group_key).nature === "expense").map((l) => ({ id: l.id, name: l.name, amount: round2((mv[l.id]?.debit || 0) - (mv[l.id]?.credit || 0)) })).filter((r) => Math.abs(r.amount) > 0.005).sort((a, b) => b.amount - a.amount);
   const expenseRows = useMemo(() => expenseBreakdown(ledgers, lines, vouchers, from, to).map((e) => ({ id: e.ledgerId, name: e.name, amount: e.amount })), [ledgers, lines, vouchers, from, to]);
-  const profit = round2(sum(incomeRows) - sum(expenseRows));
+  const profit = round2(sum(incomeRows) - sum(expenseAll));
 
   const monthly = useMemo(() => monthlySeries(ledgers, lines, vouchers, from, to), [ledgers, lines, vouchers, from, to]);
   const chartData = monthly.map((m) => ({ label: m.label, Income: m.income, Expenses: m.expense }));
@@ -63,9 +55,8 @@ export default function Dashboard({ ledgers, items = [], lines, vouchers, vouche
     { label: "Bank balance", value: sum(bank), sub: `${bank.length} account${bank.length === 1 ? "" : "s"}`, open: () => setDetail({ kind: "ledgers", title: "Bank balance — account-wise", note: `As at ${asAt}.`, rows: bank }) },
     { label: "Inventory register", value: stock.totalValue, sub: `${stock.rows.length} stocked item${stock.rows.length === 1 ? "" : "s"}`, open: () => setDetail({ kind: "stock" }) },
     { label: "Cash flow", value: cf.net, sub: `In ${inr(cf.inflow)} · Out ${inr(cf.outflow)}`, open: () => setDetail({ kind: "cashflow" }) },
-    { label: "Sales (before GST)", value: sum(salesRows), sub: `${salesRows.reduce((s, r) => s + r.count, 0)} invoice(s)`, open: () => setDetail({ kind: "ledgers", title: "Sales — customer-wise", note: `Final tax invoices, ${periodLabel(period)}.`, rows: salesRows }) },
-    { label: "Purchases (before GST)", value: sum(purchaseRows), sub: `${purchaseRows.reduce((s, r) => s + r.count, 0)} bill(s)`, open: () => setDetail({ kind: "ledgers", title: "Purchases — vendor-wise", note: `Final purchase invoices, ${periodLabel(period)}.`, rows: purchaseRows }) },
-    { label: "Profit for the period", value: profit, sub: `Income ${inr(sum(incomeRows))} − Expenses ${inr(sum(expenseRows))}`, open: () => setDetail({ kind: "profit" }) },
+    { label: "GST payable", value: gst.net, sub: gst.net >= 0 ? `Output ${inr(gst.output)} − Input ${inr(gst.input)}` : `Credit: input ${inr(gst.input)} exceeds output ${inr(gst.output)}`, open: () => setDetail({ kind: "gst" }) },
+    { label: "Profit for the period", value: profit, sub: `Income ${inr(sum(incomeRows))} − Expenses ${inr(sum(expenseAll))}`, open: () => setDetail({ kind: "profit" }) },
   ];
 
   if (viewing) return <LedgerView ledger={viewing} vouchers={vouchers} lines={lines} business={business} onBack={() => setViewing(null)} />;
@@ -85,9 +76,25 @@ export default function Dashboard({ ledgers, items = [], lines, vouchers, vouche
   if (detail) {
     const back = () => setDetail(null);
     if (detail.kind === "ledgers") return <div><BackHeader title={detail.title} onBack={back} />{detail.note && <p className="text-xs text-gray-500 mb-3">{detail.note} Click a name to see the full ledger.</p>}<LedgerRows rows={detail.rows} /></div>;
+    if (detail.kind === "gst") return (
+      <div><BackHeader title={`GST payable — ${periodLabel(period)}`} onBack={back} />
+        <div className="overflow-x-auto"><table className="w-full text-sm min-w-[560px]" aria-label="GST working">
+          <thead><tr className="text-left text-xs text-gray-400 border-b border-gray-200"><th className="py-2 pr-2">&nbsp;</th><th className="py-2 pr-2">Output ledger</th><th className="py-2 pr-2 text-right">Output GST</th><th className="py-2 pr-2">Input ledger</th><th className="py-2 pr-2 text-right">Input GST</th><th className="py-2 text-right">Net</th></tr></thead>
+          <tbody>{gst.heads.map((h) => (
+            <tr key={h.head} className="border-b border-gray-100">
+              <td className="py-2.5 pr-2 font-medium">{h.head}</td>
+              <td className="py-2.5 pr-2">{h.outputLedger ? <button aria-label={`Open ledger ${h.outputLedger.name}`} onClick={() => openLedger(h.outputLedger.id)} className="text-blue-700 underline">{h.outputLedger.name}</button> : "—"}</td>
+              <td className="py-2.5 pr-2 text-right tabnum">{fmt(h.output)}</td>
+              <td className="py-2.5 pr-2">{h.inputLedger ? <button aria-label={`Open ledger ${h.inputLedger.name}`} onClick={() => openLedger(h.inputLedger.id)} className="text-blue-700 underline">{h.inputLedger.name}</button> : "—"}</td>
+              <td className="py-2.5 pr-2 text-right tabnum">{fmt(h.input)}</td><td className="py-2.5 text-right tabnum" aria-label={`Net ${h.head}`}>{fmt(h.net)}</td>
+            </tr>))}</tbody>
+          <tfoot><tr className="font-semibold border-t-2 border-black"><td className="py-2" colSpan={2}>Total</td><td className="py-2 pr-2 text-right tabnum" aria-label="Total output GST">{fmt(gst.output)}</td><td /><td className="py-2 pr-2 text-right tabnum" aria-label="Total input GST">{fmt(gst.input)}</td><td className="py-2 text-right tabnum">{fmt(gst.net)}</td></tr></tfoot></table></div>
+        <div className={`mt-4 flex justify-between rounded px-4 py-3 text-sm font-semibold ${gst.net >= 0 ? "bg-black text-white" : "bg-green-700 text-white"}`}><span>{gst.net >= 0 ? "Net GST payable (Output − Input)" : "Net GST credit (Input − Output)"}</span><span className="tabnum" aria-label="Net GST">{inr(Math.abs(gst.net))}</span></div>
+        <p className="text-[11px] text-gray-400 mt-3">Worked out from the entries posted to your GST output and input ledgers in this period (sales, purchases, credit and debit notes, and any payments or adjustments you have posted to them). Opening balances brought forward are not included. Click a ledger name to see its entries.</p>
+      </div>);
     if (detail.kind === "profit") return (
       <div><BackHeader title={`Profit — ${periodLabel(period)}`} onBack={back} />
-        <div className="grid md:grid-cols-2 gap-6"><div><h3 className="font-display text-base mb-2">Income</h3><LedgerRows rows={incomeRows} /></div><div><h3 className="font-display text-base mb-2">Expenses</h3><LedgerRows rows={expenseRows} /></div></div>
+        <div className="grid md:grid-cols-2 gap-6"><div><h3 className="font-display text-base mb-2">Income</h3><LedgerRows rows={incomeRows} /></div><div><h3 className="font-display text-base mb-2">Expenses</h3><LedgerRows rows={expenseAll} /></div></div>
         <div className="mt-4 flex justify-between bg-black text-white rounded px-4 py-3 text-sm font-semibold"><span>Profit</span><span className="tabnum" aria-label="Profit total">{inr(profit)}</span></div>
         <p className="text-[11px] text-gray-400 mt-2">Income minus expenses posted in this period. It does not include the change in closing stock.</p>
       </div>);
