@@ -7,11 +7,11 @@ import { gstReport, ageingReport, billRegister, safeFileName, BUCKETS } from "./
 
 const fmt = (n) => (Number(n) || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const dmy = (s) => (s ? s.split("-").reverse().join("-") : "");
-function exportAoa(nameParts, sheet, aoa) {
+export function exportAoa(nameParts, sheet, aoa) {
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), sheet.slice(0, 30));
   XLSX.writeFile(wb, `${safeFileName(...nameParts)}.xlsx`);
 }
-const ExcelButton = ({ onClick }) => <button onClick={onClick} className="text-sm border border-gray-300 rounded px-3 py-1.5 flex items-center gap-1.5 hover:border-black"><Download size={14} /> Excel</button>;
+export const ExcelButton = ({ onClick }) => <button onClick={onClick} className="text-sm border border-gray-300 rounded px-3 py-1.5 flex items-center gap-1.5 hover:border-black"><Download size={14} /> Excel</button>;
 const Th = ({ children, right }) => <th className={`py-2 pr-2 ${right ? "text-right" : ""}`}>{children}</th>;
 
 /* ---------------- GST ---------------- */

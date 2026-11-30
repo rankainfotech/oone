@@ -1195,3 +1195,147 @@ export function buildStatements({ ledgers, lines, vouchers, from, to, prevFrom =
     bs: { liabilities, assets, bf, year: yr, totals: { liabilities: totalLiab, assets: totalAssets }, balanced: { cur: Math.abs(totalLiab.cur - totalAssets.cur) < 0.01, prev: !hasPrev || Math.abs(totalLiab.prev - totalAssets.prev) < 0.01 } },
   };
 }
+
+// ======================= customer analysis (CRM) =======================
+const addMonthsIso = (iso, n) => {
+  const [y, m, d] = iso.split("-").map(Number); const t = y * 12 + (m - 1) + n; const ny = Math.floor(t / 12), nm = (t % 12) + 1;
+  return `${ny}-${pad2(nm)}-${pad2(Math.min(d, lastDayOf(ny, nm)))}`;
+};
+const daysBetween = (a, b) => Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / 86400000);
+const finalSale = (v) => v.vtype === "sales_invoice" && isFinal(v);
+const finalCredit = (v) => v.vtype === "credit_note" && isFinal(v);
+
+/** One profile per customer who has bought: first / last purchase, bills, net sales (after credit notes), months bought in. */
+export function crmProfiles(vouchers, ledgers, asOf) {
+  const by = {}; const l = Object.fromEntries(ledgers.map((x) => [x.id, x]));
+  for (const v of vouchers) {
+    if (!finalSale(v) || !v.party_ledger_id || v.vdate > asOf) continue;
+    const p = (by[v.party_ledger_id] = by[v.party_ledger_id] || { id: v.party_ledger_id, name: l[v.party_ledger_id]?.name || "—", mobile: l[v.party_ledger_id]?.mobile || "", first: v.vdate, last: v.vdate, invoices: 0, lifetime: 0, returns: 0, dates: [] });
+    p.invoices++; p.lifetime = round2(p.lifetime + (Number(v.subtotal) || 0)); p.dates.push(v.vdate);
+    if (v.vdate < p.first) p.first = v.vdate; if (v.vdate > p.last) p.last = v.vdate;
+  }
+  for (const v of vouchers) if (finalCredit(v) && by[v.party_ledger_id] && v.vdate <= asOf) { const p = by[v.party_ledger_id]; p.lifetime = round2(p.lifetime - (Number(v.subtotal) || 0)); p.returns = round2(p.returns + (Number(v.subtotal) || 0)); }
+  return Object.values(by).map((p) => ({ ...p, daysSince: daysBetween(p.last, asOf), avgOrder: round2(p.lifetime / p.invoices), avgGapDays: p.invoices > 1 ? Math.round(daysBetween(p.first, p.last) / (p.invoices - 1)) : null }));
+}
+
+/** Customers who have not bought in the last N months, biggest lifetime customers first. */
+export function inactiveCustomers(profiles, asOf, months = 6) {
+  const cutoff = addMonthsIso(asOf, -months);
+  return profiles.filter((p) => p.last <= cutoff).sort((a, b) => b.lifetime - a.lifetime);
+}
+
+/** Net sales (after credit notes) per customer in a period, with share of the business and a running share. */
+export function topCustomers(vouchers, ledgers, from, to, n = 10) {
+  const l = Object.fromEntries(ledgers.map((x) => [x.id, x])); const by = {};
+  for (const v of vouchers) {
+    if (!(finalSale(v) || finalCredit(v)) || !v.party_ledger_id || (from && v.vdate < from) || (to && v.vdate > to)) continue;
+    const sign = v.vtype === "credit_note" ? -1 : 1;
+    const p = (by[v.party_ledger_id] = by[v.party_ledger_id] || { id: v.party_ledger_id, name: l[v.party_ledger_id]?.name || "—", mobile: l[v.party_ledger_id]?.mobile || "", sales: 0, invoices: 0, last: "" });
+    p.sales = round2(p.sales + sign * (Number(v.subtotal) || 0)); if (sign > 0) { p.invoices++; if (v.vdate > p.last) p.last = v.vdate; }
+  }
+  const all = Object.values(by).filter((p) => p.sales > 0).sort((a, b) => b.sales - a.sales);
+  const total = round2(all.reduce((s, p) => s + p.sales, 0)); let run = 0;
+  const rows = all.map((p) => { run += p.sales; return { ...p, share: total ? round2((p.sales / total) * 100) : 0, cumulative: total ? round2((run / total) * 100) : 0 }; });
+  return { rows: rows.slice(0, n), total, customers: all.length };
+}
+
+/** Regular (bought in 3+ of the last 6 months), repeat (2+ bills in 12 months), one-time, or inactive. */
+export function customerSegments(profiles, asOf, inactiveMonths = 6) {
+  const cut6 = addMonthsIso(asOf, -6), cut12 = addMonthsIso(asOf, -12), cutIn = addMonthsIso(asOf, -inactiveMonths);
+  const rows = profiles.map((p) => {
+    const months = new Set(p.dates.filter((d) => d > cut6).map((d) => d.slice(0, 7))).size;
+    const in12 = p.dates.filter((d) => d > cut12).length;
+    const segment = p.last <= cutIn ? "inactive" : months >= 3 ? "regular" : in12 >= 2 ? "repeat" : p.invoices === 1 ? "one-time" : "occasional";
+    return { ...p, segment, monthsBought: months };
+  }).sort((a, b) => b.lifetime - a.lifetime);
+  const counts = { regular: 0, repeat: 0, occasional: 0, "one-time": 0, inactive: 0 }; rows.forEach((r) => { counts[r.segment]++; });
+  return { rows, counts };
+}
+
+/** Customers buying noticeably less: the last N months against the N months before. */
+export function decliningCustomers(vouchers, ledgers, asOf, months = 6, thresholdPct = 30) {
+  const recentFrom = addMonthsIso(asOf, -months), prevFrom = addMonthsIso(asOf, -2 * months);
+  const l = Object.fromEntries(ledgers.map((x) => [x.id, x])); const by = {};
+  for (const v of vouchers) {
+    if (!(finalSale(v) || finalCredit(v)) || !v.party_ledger_id || v.vdate > asOf || v.vdate <= prevFrom) continue;
+    const sign = v.vtype === "credit_note" ? -1 : 1; const b = (by[v.party_ledger_id] = by[v.party_ledger_id] || { id: v.party_ledger_id, name: l[v.party_ledger_id]?.name || "—", mobile: l[v.party_ledger_id]?.mobile || "", prev: 0, recent: 0 });
+    if (v.vdate > recentFrom) b.recent = round2(b.recent + sign * (Number(v.subtotal) || 0)); else b.prev = round2(b.prev + sign * (Number(v.subtotal) || 0));
+  }
+  return Object.values(by).filter((b) => b.prev > 0 && ((b.prev - b.recent) / b.prev) * 100 >= thresholdPct).map((b) => ({ ...b, lost: round2(b.prev - b.recent), changePct: round2(((b.recent - b.prev) / b.prev) * 100), stopped: b.recent <= 0 })).sort((a, b) => b.lost - a.lost);
+}
+
+/** One customer's bills, monthly totals and contribution to the business. */
+export function customerHistory(vouchers, ledgers, partyId, asOf) {
+  const profiles = crmProfiles(vouchers, ledgers, asOf); const me = profiles.find((p) => p.id === partyId);
+  const total = round2(profiles.reduce((s, p) => s + Math.max(0, p.lifetime), 0));
+  const bills = vouchers.filter((v) => (finalSale(v) || finalCredit(v)) && v.party_ledger_id === partyId && v.vdate <= asOf).sort((a, b) => (a.vdate < b.vdate ? 1 : -1))
+    .map((v) => ({ id: v.id, date: v.vdate, no: v.voucher_no, type: v.vtype === "credit_note" ? "Credit note" : "Invoice", amount: round2((v.vtype === "credit_note" ? -1 : 1) * (Number(v.subtotal) || 0)), total: round2((v.vtype === "credit_note" ? -1 : 1) * (Number(v.total) || 0)) }));
+  const months = {}; for (const b of bills) { const k = b.date.slice(0, 7); months[k] = round2((months[k] || 0) + b.amount); }
+  const series = []; for (let i = 11; i >= 0; i--) { const k = addMonthsIso(asOf.slice(0, 8) + "01", -i).slice(0, 7); series.push({ month: k, label: `${MONTHS[Number(k.slice(5)) - 1]} ${k.slice(2, 4)}`, amount: months[k] || 0 }); }
+  return { profile: me || null, bills, series, contribution: me && total ? round2((me.lifetime / total) * 100) : 0, businessTotal: total };
+}
+
+// ======================= smart inventory =======================
+const median = (a) => { const s = [...a].sort((x, y) => x - y); const m = Math.floor(s.length / 2); return s.length ? (s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) : 0; };
+/**
+ * Explains each stocked product: how fast it sells, how long stock lasts, whether it is slow, dead or running low,
+ * and how much to buy. Every suggestion carries its reason, and nothing is bought or posted automatically.
+ */
+export function inventoryInsights({ items, voucherItems, vouchers, asOf, windowDays = 90, leadDays = 15, coverDays = 45, deadDays = 180 }) {
+  const stock = stockRegister(items, voucherItems, vouchers, asOf);
+  const vById = Object.fromEntries(vouchers.map((v) => [v.id, v]));
+  const ev = {};
+  for (const x of voucherItems) {
+    const v = vById[x.voucher_id]; if (!v || !x.item_id || !isFinal(v) || v.vdate > asOf) continue;
+    if (v.vtype !== "sales_invoice" && v.vtype !== "credit_note") continue;
+    (ev[x.item_id] = ev[x.item_id] || []).push({ date: v.vdate, qty: (v.vtype === "credit_note" ? -1 : 1) * (Number(x.qty) || 0), sale: v.vtype === "sales_invoice" });
+  }
+  const winFrom = addDaysIso(asOf, -windowDays), prevFrom = addDaysIso(asOf, -2 * windowDays);
+  const base = stock.rows.map((r) => {
+    const e = ev[r.itemId] || []; const sold = round2(e.filter((x) => x.date > winFrom).reduce((s, x) => s + x.qty, 0));
+    const prevSold = round2(e.filter((x) => x.date > prevFrom && x.date <= winFrom).reduce((s, x) => s + x.qty, 0));
+    const saleDates = e.filter((x) => x.sale && x.qty > 0).map((x) => x.date).sort(); const lastSale = saleDates.length ? saleDates[saleDates.length - 1] : null;
+    const lines = e.filter((x) => x.sale && x.date > winFrom).length;
+    const velocity = Math.max(0, sold) / windowDays;
+    return { ...r, sold, prevSold, lastSale, daysSinceSale: lastSale ? daysBetween(lastSale, asOf) : null, lines, velocity: round2(velocity * 1000) / 1000, cover: velocity > 0 ? Math.round(Math.max(0, r.qty) / velocity) : null };
+  });
+  const selling = base.filter((r) => r.velocity > 0).map((r) => r.velocity); const med = median(selling);
+  const rows = base.map((r) => {
+    const status = []; let suggest = 0; let reason = "";
+    const dead = r.qty > 0 && (r.lastSale === null || r.daysSinceSale >= deadDays);
+    const fast = !dead && r.velocity > 0 && r.lines >= 2 && r.velocity >= 1.5 * med;
+    const low = !dead && r.velocity > 0 && (r.qty <= 0 || r.cover < leadDays + 7);
+    const slow = !dead && r.qty > 0 && r.lastSale !== null && (r.sold <= 0 || r.cover > 180);
+    if (dead) status.push(r.lastSale === null ? "Never sold" : "Dead stock"); if (low) status.push(r.qty <= 0 ? "Out of stock" : "Low stock"); if (fast) status.push("Fast mover"); if (slow) status.push("Slow mover");
+    if (dead) reason = r.lastSale === null ? `${r.qty} in stock worth ₹${r.value}, and it has never been sold. Do not buy more.` : `Last sold ${r.daysSinceSale} days ago; ${r.qty} in stock worth ₹${r.value} is tied up. Do not buy more.`;
+    else if (slow) reason = r.sold <= 0 ? `Nothing sold in the last ${windowDays} days and ${r.qty} in stock. Do not buy more.` : `Stock of ${r.qty} would last about ${r.cover} days at the current pace. Do not buy more.`;
+    else if (r.velocity > 0) {
+      const target = r.velocity * (leadDays + coverDays); suggest = Math.max(0, Math.ceil(target - Math.max(0, r.qty)));
+      reason = suggest > 0 ? `Sold ${r.sold} in ${windowDays} days (${r.velocity.toFixed(2)} a day). Stock ${r.qty} lasts about ${r.cover} days; buying takes about ${leadDays}. Buy ${suggest} to cover ${coverDays} days after it arrives.` : `Sold ${r.sold} in ${windowDays} days. Stock ${r.qty} lasts about ${r.cover} days. Enough for now.`;
+    } else reason = `No sales in the last ${windowDays} days.`;
+    return { ...r, status, suggest, reason, tied: dead ? r.value : 0 };
+  }).sort((a, b) => (b.suggest > 0) - (a.suggest > 0) || b.suggest * b.velocity - a.suggest * a.velocity || a.name.localeCompare(b.name));
+  const has = (s) => rows.filter((r) => r.status.includes(s)).length;
+  return { rows, untracked: items.filter((i) => !i.affects_inventory).length, summary: { fast: has("Fast mover"), slow: has("Slow mover"), dead: has("Dead stock") + has("Never sold"), low: has("Low stock") + has("Out of stock"), buyNow: rows.filter((r) => r.suggest > 0).length, deadValue: round2(rows.reduce((s, r) => s + r.tied, 0)) } };
+}
+
+// ======================= dashboard chart data =======================
+/** Sales and purchases (before GST, after credit and debit notes) for each month of the period. */
+export function monthlySalesPurchases(vouchers, from, to) {
+  const b = {};
+  for (const v of vouchers) {
+    if (!isFinal(v) || !inRange(v.vdate, from, to)) continue;
+    const k = v.vdate.slice(0, 7); const sub = Number(v.subtotal) || 0; b[k] = b[k] || { sales: 0, purchases: 0 };
+    if (v.vtype === "sales_invoice") b[k].sales += sub; else if (v.vtype === "credit_note") b[k].sales -= sub; else if (v.vtype === "purchase_invoice") b[k].purchases += sub; else if (v.vtype === "debit_note") b[k].purchases -= sub;
+  }
+  const keys = Object.keys(b).sort(); const start = (from || keys[0] || "").slice(0, 7), end = (to || keys[keys.length - 1] || "").slice(0, 7);
+  if (!start || !end) return [];
+  const out = []; let [y, m] = start.split("-").map(Number); const [ey, em] = end.split("-").map(Number);
+  while (y < ey || (y === ey && m <= em)) { const k = `${y}-${pad2(m)}`; out.push({ month: k, label: `${MONTHS[m - 1]} ${String(y).slice(-2)}`, sales: round2(b[k]?.sales || 0), purchases: round2(b[k]?.purchases || 0) }); m++; if (m > 12) { m = 1; y++; } }
+  return out.slice(-24);
+}
+/** The biggest customers and everyone else, for a pie chart. */
+export function topCustomerShares(vouchers, ledgers, from, to, n = 5) {
+  const t = topCustomers(vouchers, ledgers, from, to, 1000); const top = t.rows.slice(0, n); const rest = round2(t.rows.slice(n).reduce((s, r) => s + r.sales, 0));
+  return [...top.map((r) => ({ id: r.id, name: r.name, value: r.sales })), ...(rest > 0 ? [{ id: "others", name: "Others", value: rest }] : [])];
+}

@@ -2,11 +2,11 @@ import React, { useState, useMemo } from "react";
 import { Search } from "lucide-react";
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, PieChart, Pie, Cell } from "recharts";
 import { inr, inputCls, BackHeader } from "../../shared";
-import { computeLedgerBalances, groupInfo, round2, monthlySeries, expenseBreakdown, stockRegister, cashFlowStatement, ledgerMovements, searchAccounts, gstPayable, VOUCHER_LABELS } from "./calc";
+import { computeLedgerBalances, groupInfo, round2, monthlySeries, expenseBreakdown, stockRegister, cashFlowStatement, ledgerMovements, searchAccounts, gstPayable, monthlySalesPurchases, topCustomerShares, VOUCHER_LABELS } from "./calc";
 import { PeriodBar, initialPeriod, periodLabel } from "./PeriodBar";
 import LedgerView from "./LedgerView";
 
-const PIE_COLORS = ["#111111", "#555555", "#888888", "#b5b5b5", "#c0392b", "#e88c8c", "#2b7fa8", "#3aa384"];
+const PIE_COLORS = ["#2563eb", "#16a34a", "#f59e0b", "#dc2626", "#7c3aed", "#0891b2", "#db2777", "#65a30d"];
 const fmt = (n) => (Number(n) || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const dmy = (s) => (s ? s.split("-").reverse().join("-") : "");
 const sum = (rows) => round2(rows.reduce((s, r) => s + r.amount, 0));
@@ -41,6 +41,9 @@ export default function Dashboard({ ledgers, items = [], lines, vouchers, vouche
 
   const monthly = useMemo(() => monthlySeries(ledgers, lines, vouchers, from, to), [ledgers, lines, vouchers, from, to]);
   const chartData = monthly.map((m) => ({ label: m.label, Income: m.income, Expenses: m.expense }));
+  const spData = useMemo(() => monthlySalesPurchases(vouchers, from, to), [vouchers, from, to]);
+  const custShares = useMemo(() => topCustomerShares(vouchers, ledgers, from, to, 5), [vouchers, ledgers, from, to]);
+  const custTotal = round2(custShares.reduce((s, x) => s + x.value, 0));
   const pie = expenseRows.slice(0, 8);
   const pieTotal = sum(expenseRows);
 
@@ -159,7 +162,7 @@ export default function Dashboard({ ledgers, items = [], lines, vouchers, vouche
           <h3 className="font-display text-base mb-3">Monthly Income vs Expenses</h3>
           {chartData.length === 0 ? <p className="text-sm text-gray-400">No transactions in this period.</p> : (
             <>
-              <div className="h-64"><ResponsiveContainer width="100%" height="100%"><BarChart data={chartData}><CartesianGrid strokeDasharray="3 3" stroke="#eee" /><XAxis dataKey="label" tick={{ fontSize: 11 }} /><YAxis tick={{ fontSize: 11 }} /><Tooltip formatter={(v) => inr(v)} /><Legend wrapperStyle={{ fontSize: 12 }} /><Bar dataKey="Income" fill="#111111" radius={[3, 3, 0, 0]} /><Bar dataKey="Expenses" fill="#aaaaaa" radius={[3, 3, 0, 0]} /></BarChart></ResponsiveContainer></div>
+              <div className="h-64"><ResponsiveContainer width="100%" height="100%"><BarChart data={chartData}><CartesianGrid strokeDasharray="3 3" stroke="#eee" /><XAxis dataKey="label" tick={{ fontSize: 11 }} /><YAxis tick={{ fontSize: 11 }} /><Tooltip formatter={(v) => inr(v)} /><Legend wrapperStyle={{ fontSize: 12 }} /><Bar dataKey="Income" fill="#16a34a" radius={[3, 3, 0, 0]} /><Bar dataKey="Expenses" fill="#f97316" radius={[3, 3, 0, 0]} /></BarChart></ResponsiveContainer></div>
               <table className="w-full text-xs mt-2" aria-label="Monthly summary"><thead><tr className="text-gray-400 text-left"><th className="py-1 font-medium">Month</th><th className="text-right font-medium">Income</th><th className="text-right font-medium">Expenses</th></tr></thead>
                 <tbody>{monthly.map((m) => <tr key={m.month} className="border-t border-gray-100"><td className="py-1">{m.label}</td><td className="text-right tabnum">{inr(m.income)}</td><td className="text-right tabnum">{inr(m.expense)}</td></tr>)}</tbody></table>
             </>)}
@@ -171,6 +174,27 @@ export default function Dashboard({ ledgers, items = [], lines, vouchers, vouche
               <div className="h-56"><ResponsiveContainer width="100%" height="100%"><PieChart><Pie data={pie.map((p) => ({ ledgerId: p.id, name: p.name, value: p.amount }))} dataKey="value" nameKey="name" outerRadius={80} onClick={(d) => openLedger(d?.ledgerId ?? d?.payload?.ledgerId)}>{pie.map((_, i) => <Cell key={i} fill={PIE_COLORS[i % PIE_COLORS.length]} cursor="pointer" />)}</Pie><Tooltip formatter={(v) => inr(v)} /></PieChart></ResponsiveContainer></div>
               <div className="space-y-1" aria-label="Expense ledgers">
                 {pie.map((p, i) => <button key={p.id} type="button" aria-label={`Open ledger ${p.name}`} onClick={() => openLedger(p.id)} className="w-full flex items-center justify-between text-sm hover:bg-gray-50 rounded px-2 py-1"><span className="flex items-center gap-2"><span className="w-2.5 h-2.5 rounded-sm" style={{ background: PIE_COLORS[i % PIE_COLORS.length] }} />{p.name}</span><span className="tabnum text-gray-600">{inr(p.amount)} <span className="text-xs text-gray-400">{pieTotal ? Math.round((p.amount / pieTotal) * 100) : 0}%</span></span></button>)}
+              </div>
+            </>)}
+        </div>
+      </div>
+      <div className="grid md:grid-cols-2 gap-6 mt-8">
+        <div>
+          <h3 className="font-display text-base mb-3">Sales vs Purchases</h3>
+          {spData.length === 0 ? <p className="text-sm text-gray-400">No bills in this period.</p> : (
+            <>
+              <div className="h-64"><ResponsiveContainer width="100%" height="100%"><BarChart data={spData.map((m) => ({ label: m.label, Sales: m.sales, Purchases: m.purchases }))}><CartesianGrid strokeDasharray="3 3" stroke="#eee" /><XAxis dataKey="label" tick={{ fontSize: 11 }} /><YAxis tick={{ fontSize: 11 }} /><Tooltip formatter={(v) => inr(v)} /><Legend wrapperStyle={{ fontSize: 12 }} /><Bar dataKey="Sales" fill="#2563eb" radius={[3, 3, 0, 0]} /><Bar dataKey="Purchases" fill="#f59e0b" radius={[3, 3, 0, 0]} /></BarChart></ResponsiveContainer></div>
+              <table className="w-full text-xs mt-2" aria-label="Sales and purchases by month"><thead><tr className="text-gray-400 text-left"><th className="py-1 font-medium">Month</th><th className="text-right font-medium">Sales</th><th className="text-right font-medium">Purchases</th></tr></thead>
+                <tbody>{spData.map((m) => <tr key={m.month} className="border-t border-gray-100"><td className="py-1">{m.label}</td><td className="text-right tabnum">{inr(m.sales)}</td><td className="text-right tabnum">{inr(m.purchases)}</td></tr>)}</tbody></table>
+            </>)}
+        </div>
+        <div>
+          <h3 className="font-display text-base mb-3">Top customers</h3>
+          {custShares.length === 0 ? <p className="text-sm text-gray-400">No sales in this period.</p> : (
+            <>
+              <div className="h-56"><ResponsiveContainer width="100%" height="100%"><PieChart><Pie data={custShares} dataKey="value" nameKey="name" outerRadius={80} onClick={(d) => d?.id && d.id !== "others" && openLedger(d.id)}>{custShares.map((_, i) => <Cell key={i} fill={PIE_COLORS[i % PIE_COLORS.length]} cursor="pointer" />)}</Pie><Tooltip formatter={(v) => inr(v)} /></PieChart></ResponsiveContainer></div>
+              <div className="space-y-1" aria-label="Top customers list">
+                {custShares.map((c, i) => <button key={c.id} type="button" disabled={c.id === "others"} aria-label={c.id === "others" ? "Other customers" : `Customer ${c.name}`} onClick={() => openLedger(c.id)} className="w-full flex items-center justify-between text-sm hover:bg-gray-50 rounded px-2 py-1 disabled:hover:bg-transparent"><span className="flex items-center gap-2"><span className="w-2.5 h-2.5 rounded-sm" style={{ background: PIE_COLORS[i % PIE_COLORS.length] }} />{c.name}</span><span className="tabnum text-gray-600">{inr(c.value)} <span className="text-xs text-gray-400">{custTotal ? Math.round((c.value / custTotal) * 100) : 0}%</span></span></button>)}
               </div>
             </>)}
         </div>

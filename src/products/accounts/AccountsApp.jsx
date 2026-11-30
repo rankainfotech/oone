@@ -20,6 +20,8 @@ import { GstReport, AgeingReport, RegisterReport } from "./ReportsExtra";
 import { generateDueRecurring } from "./recurring";
 import { downloadBackup } from "./backup";
 import Statements from "./Statements";
+import CrmReport from "./CrmReports";
+import InventoryInsights from "./InventoryInsights";
 import { ItemForm, emptyItem } from "./ItemForm";
 import { LedgerForm, emptyLedger } from "./LedgerForm";
 import {
@@ -250,7 +252,7 @@ export default function AccountsApp() {
           {screen === "journal" && <JournalScreen businessId={businessId} ledgers={ledgers} vouchers={vouchers} lines={lines} business={business} reload={loadBusinessData} showToast={showToast} />}
           {screen === "banking" && <BankingScreen businessId={businessId} ledgers={ledgers} vouchers={vouchers} lines={lines} business={business} reload={loadBusinessData} showToast={showToast} />}
           {screen === "timesheets" && <TimesheetsScreen businessId={businessId} ledgers={ledgers} reload={loadBusinessData} showToast={showToast} />}
-          {screen === "reports" && <ReportsScreen ledgers={ledgers} lines={lines} vouchers={vouchers} allocations={allocations} business={business} onOpenVoucher={openVoucher} />}
+          {screen === "reports" && <ReportsScreen items={items} voucherItems={voucherItems} ledgers={ledgers} lines={lines} vouchers={vouchers} allocations={allocations} business={business} onOpenVoucher={openVoucher} />}
           {screen === "settings" && <SettingsScreen business={business} businessId={businessId} showToast={showToast} reloadBusinesses={loadBusinesses} />}
           {screen === "profile" && <BusinessProfileScreen business={business} reload={loadBusinesses} showToast={showToast} />}
         </>}
@@ -992,7 +994,7 @@ function PurchasesScreen({ businessId, ledgers, items, vouchers, lines, allocati
 }
 
 /* ============ Reports ============ */
-function ReportsScreen({ ledgers, lines, vouchers, allocations = [], business, onOpenVoucher }) {
+function ReportsScreen({ ledgers, lines, vouchers, allocations = [], business, onOpenVoucher, items = [], voucherItems = [] }) {
   const [report, setReport] = useState(null);
   const [asOf, setAsOf] = useState(todayISO());
   const lineDates = useMemo(() => Object.fromEntries(vouchers.map((v) => [v.id, v.vdate])), [vouchers]);
@@ -1006,7 +1008,9 @@ function ReportsScreen({ ledgers, lines, vouchers, allocations = [], business, o
     ["Financial statements", [["trial", "Trial Balance", "Every ledger's debit and credit balance"], ["pl", "Profit & Loss", "Income, expenses and the profit for the year"], ["bs", "Balance Sheet", "What the business owns and what it owes"]]],
     ["GST & taxes", [["gst", "GST", "Output tax, input credit and the net GST payable"]]],
     ["Sales & customers", [["sales", "Sales by salesperson", "Sold, collected and still to collect, per salesperson"], ["sreg", "Sales register", "Every sales bill and credit note"], ["recv", "Receivable ageing", "Who owes you, how overdue, and who to chase first"]]],
+    ["Customers (CRM)", [["crm_inactive", "Inactive customers", "Who has not bought in months, biggest first"], ["crm_top", "Top customers", "Your biggest customers and their share of sales"], ["crm_segments", "Regular & repeat customers", "Regular, repeat, one-time and inactive customers"], ["crm_declining", "Declining customers", "Customers buying noticeably less than before"], ["crm_history", "Customer history", "One customer's bills and what they contribute"]]],
     ["Purchases & vendors", [["preg", "Purchase register", "Every purchase bill and debit note"], ["pay", "Payable ageing", "What you owe vendors, by how overdue"]]],
+    ["Inventory", [["inv_smart", "Smart inventory", "Fast and slow movers, dead stock, and how much to buy"]]],
   ];
   const current = BOXES.flatMap(([, rs]) => rs).find(([k]) => k === report);
   if (!report) return (
@@ -1042,6 +1046,8 @@ function ReportsScreen({ ledgers, lines, vouchers, allocations = [], business, o
         </div>
       )}
       {(report === "pl" || report === "bs") && <Statements kind={report} ledgers={ledgers} lines={lines} vouchers={vouchers} business={business} />}
+      {String(report).startsWith("crm_") && <CrmReport kind={report} vouchers={vouchers} ledgers={ledgers} business={business} />}
+      {report === "inv_smart" && <InventoryInsights items={items} voucherItems={voucherItems} vouchers={vouchers} />}
       {report === "gst" && <GstReport vouchers={vouchers} ledgers={ledgers} />}
       {report === "recv" && <AgeingReport kind="receivable" vouchers={vouchers} allocations={allocations} ledgers={ledgers} lines={lines} />}
       {report === "pay" && <AgeingReport kind="payable" vouchers={vouchers} allocations={allocations} ledgers={ledgers} lines={lines} />}
