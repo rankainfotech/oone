@@ -13,7 +13,7 @@ import SettingsScreen from "./Settings";
 import LedgerView from "./LedgerView";
 import Dashboard from "./Dashboard";
 import SalesBySalesperson from "./SalesReport";
-import JournalScreen, { ExpenseLedgerPicker } from "./Journal";
+import JournalScreen, { ExpenseLedgerPicker, IncomeLedgerPicker } from "./Journal";
 import TimesheetsScreen from "./Timesheets";
 import BankingScreen from "./Banking";
 import { GstReport, AgeingReport, RegisterReport } from "./ReportsExtra";
@@ -572,14 +572,16 @@ function OtherIncomeForm({ businessId, ledgers, business, onCancel, onSaved, sho
   const [gstRate, setGstRate] = useState(ex && Number(ex.subtotal) > 0 ? round2((((Number(ex.cgst) || 0) + (Number(ex.sgst) || 0) + (Number(ex.igst) || 0)) / Number(ex.subtotal)) * 100) : 0);
   const [narration, setNarration] = useState(ex?.narration || "");
   const [supplyType, setSupplyType] = useState(ex?.supply_type || "intra");
+  const [incomeId, setIncomeId] = useState(ex?.main_ledger_id || sys.other_income || "");     // the type of income: Direct or Indirect
   useEffect(() => { if (ex) return; api.nextVoucherNumber(businessId, "other_income", "OI-", business?.settings?.numbering?.other_income, vdate).then(setVoucherNo).catch(() => {}); }, [businessId, vdate]);
   const totals = useMemo(() => computeInvoiceTotals([{ qty: 1, rate: parseFloat(amount) || 0, gstRate }], { supplyType }), [amount, gstRate, supplyType]);
   const save = async () => {
+    if (!incomeId) { showToast("Choose the type of income."); return; }
     if (!partyId || !amount) { showToast("Select a ledger and an amount."); return; }
     try {
-      const voucher = { ...(ex ? { id: ex.id, meta: ex.meta || {} } : {}), business_id: businessId, vtype: "other_income", voucher_no: voucherNo, vdate, party_ledger_id: partyId, main_ledger_id: sys.other_income,
+      const voucher = { ...(ex ? { id: ex.id, meta: ex.meta || {} } : {}), business_id: businessId, vtype: "other_income", voucher_no: voucherNo, vdate, party_ledger_id: partyId, main_ledger_id: incomeId,
         narration, supply_type: supplyType, subtotal: totals.subtotal, cgst: totals.cgst, sgst: totals.sgst, igst: totals.igst, round_off: totals.roundOff, total: totals.total };
-      const lines = buildSalesInvoiceLines({ partyLedgerId: partyId, salesLedgerId: sys.other_income, gstLedgers: sys, invoiceTotals: totals });
+      const lines = buildSalesInvoiceLines({ partyLedgerId: partyId, salesLedgerId: incomeId, gstLedgers: sys, invoiceTotals: totals });
       await api.saveVoucher(voucher, [], lines);
       showToast(ex ? "Changes saved" : "Other income recorded"); onSaved();
     } catch (e) { showToast(e.message); }
@@ -590,13 +592,18 @@ function OtherIncomeForm({ businessId, ledgers, business, onCancel, onSaved, sho
       <div className="bg-white border border-gray-200 rounded-lg p-5 space-y-4">
         <div className="grid grid-cols-2 gap-3">
           <Field label="Date"><input type="date" aria-label="Entry date" className={inputCls} value={vdate} onChange={(e) => setVdate(e.target.value)} /></Field>
-          <Field label="Journal Entry No."><input className={inputCls} value={voucherNo} onChange={(e) => setVoucherNo(e.target.value)} /></Field>
+          <Field label="Entry no."><input aria-label="Entry number" className={inputCls} value={voucherNo} onChange={(e) => setVoucherNo(e.target.value)} /></Field>
         </div>
-        <Field label="Customer / Vendor / Ledger"><PartyPicker kind="customer" allowAll ledgers={ledgers} value={partyId} onChange={setPartyId} businessId={businessId} reload={reload} showToast={showToast} /></Field>
+        <Field label="Type of income">
+          <IncomeLedgerPicker ledgers={ledgers} value={incomeId} onChange={setIncomeId} businessId={businessId} reload={reload} showToast={showToast} />
+          {incomeId && <p className="text-[11px] text-gray-500 mt-1" aria-label="Income kind">{ledgers.find((l) => l.id === incomeId)?.group_key === "direct_income" ? "Direct income: shown with the trading income in the Profit & Loss." : "Indirect income: shown under other income in the Profit & Loss."}</p>}
+        </Field>
+        <Field label="Received from (Customer / Vendor / Ledger)"><PartyPicker kind="customer" allowAll ledgers={ledgers} value={partyId} onChange={setPartyId} businessId={businessId} reload={reload} showToast={showToast} /></Field>
         <div className="grid grid-cols-2 gap-3">
           <Field label="Amount"><input type="number" aria-label="Amount" className={inputCls} value={amount} onChange={(e) => setAmount(e.target.value)} /></Field>
           <Field label="GST %"><input type="number" aria-label="GST rate" className={inputCls} value={gstRate} onChange={(e) => setGstRate(parseFloat(e.target.value) || 0)} /></Field>
         </div>
+        <Field label="Supply"><select aria-label="Other income supply" className={inputCls} value={supplyType} onChange={(e) => setSupplyType(e.target.value)}><option value="intra">Within the state (CGST + SGST)</option><option value="inter">Another state (IGST)</option></select></Field>
         <p className="text-xs text-gray-400">Total incl. tax: <b>{inr(totals.total)}</b></p>
         <Field label="Remarks"><textarea aria-label="Remarks" rows={2} className={inputCls} value={narration} onChange={(e) => setNarration(e.target.value)} /></Field>
         <button onClick={save} className="w-full bg-black text-white rounded py-2.5 text-sm font-medium">Save</button>
@@ -1045,7 +1052,7 @@ function ReportsScreen({ ledgers, lines, vouchers, allocations = [], business, o
           <p className={`text-xs mt-2 ${tb.balanced ? "text-green-600" : "text-red-600"}`}>{tb.balanced ? "✓ Balanced" : "⚠ Not balanced — this should never happen; please report it."}</p>
         </div>
       )}
-      {(report === "pl" || report === "bs") && <Statements kind={report} ledgers={ledgers} lines={lines} vouchers={vouchers} business={business} />}
+      {(report === "pl" || report === "bs") && <Statements kind={report} items={items} voucherItems={voucherItems} ledgers={ledgers} lines={lines} vouchers={vouchers} business={business} />}
       {String(report).startsWith("crm_") && <CrmReport kind={report} vouchers={vouchers} ledgers={ledgers} business={business} />}
       {report === "inv_smart" && <InventoryInsights items={items} voucherItems={voucherItems} vouchers={vouchers} />}
       {report === "gst" && <GstReport vouchers={vouchers} ledgers={ledgers} />}

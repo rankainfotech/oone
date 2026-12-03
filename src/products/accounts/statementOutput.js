@@ -19,8 +19,8 @@ export function plRows(st, layout = "vertical") {
     return { left, right, leftTitle: "Expenses", rightTitle: "Income" };
   }
   return [
-    { type: "heading", label: e.plTitle === "Income & Expenditure Account" ? "Income" : "Revenue" }, ...S.sales.map((x) => g(x)), line("Total income", T.sales.cur, T.sales.prev, { total: true }),
-    { type: "heading", label: "Less: direct expenses / purchases" }, ...S.cost.map((x) => g(x)), line("Total direct expenses", T.cost.cur, T.cost.prev, { total: true }),
+    { type: "heading", label: e.plTitle === "Income & Expenditure Account" ? "Income" : st.hasStock ? "Revenue and closing stock" : "Revenue" }, ...S.sales.map((x) => g(x)), line(st.hasStock ? "Total income (with closing stock)" : "Total income", T.sales.cur, T.sales.prev, { total: true }),
+    { type: "heading", label: st.hasStock ? "Less: opening stock, purchases and direct expenses" : "Less: direct expenses / purchases" }, ...S.cost.map((x) => g(x)), line(st.hasStock ? "Total cost" : "Total direct expenses", T.cost.cur, T.cost.prev, { total: true }),
     line(T.grossProfit.cur < 0 ? "Gross loss" : "Gross profit", T.grossProfit.cur, T.grossProfit.prev, { bold: true }),
     ...(S.indirectIncome.length ? [{ type: "heading", label: "Add: indirect income" }, ...S.indirectIncome.map((x) => g(x))] : []),
     ...(S.indirectExp.length ? [{ type: "heading", label: "Less: indirect expenses" }, ...S.indirectExp.map((x) => g(x))] : []),
@@ -32,7 +32,10 @@ export function plRows(st, layout = "vertical") {
 export function bsRows(st, layout = "vertical") {
   const { bs, entity: e } = st;
   const liab = []; for (const x of bs.liabilities) { liab.push(g(x)); if (x.key === "capital_account") { /* result lines follow capital */ liab.push(...resultLines()); } }
-  function resultLines() { return [line(e.bf, bs.bf.cur, bs.bf.prev, { reserve: true }), line(bs.year.cur < 0 ? e.yearLoss : e.yearProfit, bs.year.cur, bs.year.prev, { reserve: true })]; }
+  function resultLines() {
+    const o = bs.opening0 || { cur: 0, prev: 0 };
+    return [line(e.bf, bs.bf.cur, bs.bf.prev, { reserve: true }), ...(o.cur || o.prev ? [line("Stock brought in at the start (as per products)", o.cur, o.prev, { reserve: true })] : []), line(bs.year.cur < 0 ? e.yearLoss : e.yearProfit, bs.year.cur, bs.year.prev, { reserve: true })];
+  }
   if (!bs.liabilities.some((x) => x.key === "capital_account")) liab.unshift(...resultLines());
   const assets = bs.assets.map((x) => g(x));
   const lt = line("Total liabilities & capital", bs.totals.liabilities.cur, bs.totals.liabilities.prev, { total: true }), at = line("Total assets", bs.totals.assets.cur, bs.totals.assets.prev, { total: true });

@@ -10,7 +10,7 @@ export function GstinHint({ value }) {
 }
 
 export function emptyLedger(kind) {
-  return { id: null, kind, name: "", group_key: kind === "customer" ? "sundry_debtors" : kind === "vendor" ? "sundry_creditors" : "current_assets",
+  return { id: null, kind, name: "", group_key: kind === "customer" ? "sundry_debtors" : kind === "vendor" ? "sundry_creditors" : "",
     opening_balance: 0, opening_side: "Dr", contact_person: "", mobile: "", email: "", gst_type: "unregistered", gstin: "", pan: "",
     msme: "", other_registrations: "", office_no: "", building_name: "", street_name: "", city: "", state: "", country: "India", pin_code: "",
     bank_details: { bank_name: "", account_number: "", ifsc: "" } };
@@ -26,6 +26,7 @@ export function LedgerFormBody({ l, set }) {
       {!isParty && (
         <Field label="Group">
           <select aria-label="Ledger group" className={inputCls} value={l.group_key} onChange={(e) => set("group_key", e.target.value)}>
+            <option value="">Select the group…</option>
             {LEDGER_GROUPS.filter((g) => !["sundry_debtors", "sundry_creditors"].includes(g.key)).map((g) => <option key={g.key} value={g.key}>{g.name}</option>)}
           </select>
         </Field>
@@ -81,7 +82,7 @@ export function LedgerFormBody({ l, set }) {
 
 export function ledgerFormInvalid(l) {
   const isParty = l.kind === "customer" || l.kind === "vendor";
-  return !String(l.name || "").trim() || (isParty && !String(l.mobile || "").trim());
+  return !String(l.name || "").trim() || (isParty && !String(l.mobile || "").trim()) || (!isParty && !l.group_key);
 }
 
 export function LedgerForm({ existing, onCancel, onSave }) {

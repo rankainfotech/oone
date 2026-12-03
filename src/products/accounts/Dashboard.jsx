@@ -1,14 +1,16 @@
 import React, { useState, useMemo } from "react";
 import { Search } from "lucide-react";
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, PieChart, Pie, Cell } from "recharts";
-import { inr, inputCls, BackHeader } from "../../shared";
-import { computeLedgerBalances, groupInfo, round2, monthlySeries, expenseBreakdown, stockRegister, cashFlowStatement, ledgerMovements, searchAccounts, gstPayable, monthlySalesPurchases, topCustomerShares, VOUCHER_LABELS } from "./calc";
+import { inr, inputCls, BackHeader, todayISO } from "../../shared";
+import { computeLedgerBalances, groupInfo, round2, monthlySeries, expenseBreakdown, stockRegister, cashFlowStatement, ledgerMovements, searchAccounts, gstPayable, statementStock, buildStatements, itemRegister, financialRatios, inventoryInsights, recentTransactions, topSoldItems, VOUCHER_LABELS } from "./calc";
 import { PeriodBar, initialPeriod, periodLabel } from "./PeriodBar";
 import LedgerView from "./LedgerView";
 
 const PIE_COLORS = ["#2563eb", "#16a34a", "#f59e0b", "#dc2626", "#7c3aed", "#0891b2", "#db2777", "#65a30d"];
 const fmt = (n) => (Number(n) || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const dmy = (s) => (s ? s.split("-").reverse().join("-") : "");
+const ratioText = (r) => (r.value === null ? "—" : r.unit === "x" ? `${r.value}x` : r.unit === "%" ? `${r.value}%` : r.unit === "days" ? `${r.value} days` : inr(r.value));
+const TONE = { good: "bg-green-50 border-green-200 text-green-900", ok: "bg-amber-50 border-amber-200 text-amber-900", poor: "bg-red-50 border-red-200 text-red-900", info: "bg-white border-gray-200" };
 const sum = (rows) => round2(rows.reduce((s, r) => s + r.amount, 0));
 
 export default function Dashboard({ ledgers, items = [], lines, vouchers, voucherItems = [], business, onOpenVoucher, onNavigate }) {
@@ -37,13 +39,24 @@ export default function Dashboard({ ledgers, items = [], lines, vouchers, vouche
   const incomeRows = ledgers.filter((l) => groupInfo(l.group_key).nature === "income").map((l) => ({ id: l.id, name: l.name, amount: round2((mv[l.id]?.credit || 0) - (mv[l.id]?.debit || 0)) })).filter((r) => Math.abs(r.amount) > 0.005).sort((a, b) => b.amount - a.amount);
   const expenseAll = ledgers.filter((l) => groupInfo(l.group_key).nature === "expense").map((l) => ({ id: l.id, name: l.name, amount: round2((mv[l.id]?.debit || 0) - (mv[l.id]?.credit || 0)) })).filter((r) => Math.abs(r.amount) > 0.005).sort((a, b) => b.amount - a.amount);
   const expenseRows = useMemo(() => expenseBreakdown(ledgers, lines, vouchers, from, to).map((e) => ({ id: e.ledgerId, name: e.name, amount: e.amount })), [ledgers, lines, vouchers, from, to]);
-  const profit = round2(sum(incomeRows) - sum(expenseAll));
+  // the profit includes the change in stock (opening and closing stock valued from the products), so it matches the Profit & Loss
+  const today = todayISO(); const fromS = from || "1900-01-01", toS = to || today;
+  const asOf = to && to < today ? to : today;      // "recently" and "days in the period" are counted up to today, never into the future
+  const stockSt = useMemo(() => statementStock(items, voucherItems, vouchers, fromS, toS), [items, voucherItems, vouchers, fromS, toS]);
+  const st = useMemo(() => buildStatements({ ledgers, lines, vouchers, from: fromS, to: toS, entityType: business?.entity_type, stock: stockSt }), [ledgers, lines, vouchers, fromS, toS, business?.entity_type, stockSt]);
+  const profit = st.pl.totals.netResult.cur;
+  const stT = st.pl.totals; const closingG = st.pl.sections.sales.find((g) => g.stock), openingG = st.pl.sections.cost.find((g) => g.stock);
+  const gross = useMemo(() => { let sa = 0, pu = 0; for (const v of vouchers) { if (v.meta?.status === "draft" || !v.vdate || (from && v.vdate < from) || (to && v.vdate > to)) continue; const t = Number(v.total) || 0; if (v.vtype === "sales_invoice") sa += t; else if (v.vtype === "credit_note") sa -= t; else if (v.vtype === "purchase_invoice") pu += t; else if (v.vtype === "debit_note") pu -= t; } return { sales: sa, purchases: pu }; }, [vouchers, from, to]);
+  const days = useMemo(() => { const start = from || vouchers.reduce((m, v) => (v.vdate && v.vdate < m ? v.vdate : m), asOf); return Math.max(1, Math.round((Date.parse(asOf) - Date.parse(start)) / 86400000) + 1); }, [from, vouchers, asOf]);
+  const ratios = useMemo(() => financialRatios(st, { salesGross: gross.sales, purchasesGross: gross.purchases, days }), [st, gross, days]);
+  const recent = useMemo(() => recentTransactions(vouchers, ledgers, 10), [vouchers, ledgers]);
+  const insights = useMemo(() => inventoryInsights({ items, voucherItems, vouchers, asOf }), [items, voucherItems, vouchers, asOf]);
+  const buyList = insights.rows.filter((r) => r.suggest > 0).slice(0, 5);
+  const topSold = useMemo(() => topSoldItems(items, voucherItems, vouchers, asOf), [items, voucherItems, vouchers, asOf]);
+  const trackedCount = items.filter((i) => i.affects_inventory).length;
 
   const monthly = useMemo(() => monthlySeries(ledgers, lines, vouchers, from, to), [ledgers, lines, vouchers, from, to]);
   const chartData = monthly.map((m) => ({ label: m.label, Income: m.income, Expenses: m.expense }));
-  const spData = useMemo(() => monthlySalesPurchases(vouchers, from, to), [vouchers, from, to]);
-  const custShares = useMemo(() => topCustomerShares(vouchers, ledgers, from, to, 5), [vouchers, ledgers, from, to]);
-  const custTotal = round2(custShares.reduce((s, x) => s + x.value, 0));
   const pie = expenseRows.slice(0, 8);
   const pieTotal = sum(expenseRows);
 
@@ -59,7 +72,7 @@ export default function Dashboard({ ledgers, items = [], lines, vouchers, vouche
     { label: "Inventory register", value: stock.totalValue, sub: `${stock.rows.length} stocked item${stock.rows.length === 1 ? "" : "s"}`, open: () => setDetail({ kind: "stock" }) },
     { label: "Cash flow", value: cf.net, sub: `In ${inr(cf.inflow)} · Out ${inr(cf.outflow)}`, open: () => setDetail({ kind: "cashflow" }) },
     { label: "GST payable", value: gst.net, sub: gst.net >= 0 ? `Output ${inr(gst.output)} − Input ${inr(gst.input)}` : `Credit: input ${inr(gst.input)} exceeds output ${inr(gst.output)}`, open: () => setDetail({ kind: "gst" }) },
-    { label: "Profit for the period", value: profit, sub: `Income ${inr(sum(incomeRows))} − Expenses ${inr(sum(expenseAll))}`, open: () => setDetail({ kind: "profit" }) },
+    { label: "Profit for the period", value: profit, sub: `Income ${inr(round2(stT.sales.cur + stT.indirectIncome.cur))} − Expenses ${inr(round2(stT.cost.cur + stT.indirectExpenses.cur))}`, open: () => setDetail({ kind: "profit" }) },
   ];
 
   if (viewing) return <LedgerView ledger={viewing} vouchers={vouchers} lines={lines} business={business} onBack={() => setViewing(null)} />;
@@ -68,7 +81,7 @@ export default function Dashboard({ ledgers, items = [], lines, vouchers, vouche
     <div className="space-y-1.5">
       {rows.length === 0 && <p className="text-sm text-gray-400">Nothing to show for this period.</p>}
       {rows.map((r) => (
-        <button key={r.id} type="button" aria-label={`Open ledger ${r.name}`} onClick={() => openLedger(r.id)} className="w-full flex justify-between bg-gray-50 hover:bg-gray-100 rounded px-4 py-2.5 text-sm text-left">
+        <button key={r.id || r.name} type="button" aria-label={r.id ? `Open ledger ${r.name}` : r.name} onClick={() => r.id && openLedger(r.id)} className="w-full flex justify-between bg-gray-50 hover:bg-gray-100 rounded px-4 py-2.5 text-sm text-left">
           <span>{r.name}{r.count ? <span className="text-xs text-gray-400"> · {r.count} bill{r.count > 1 ? "s" : ""}</span> : null}</span><b className="tabnum">{inr(r.amount)}</b>
         </button>
       ))}
@@ -97,15 +110,45 @@ export default function Dashboard({ ledgers, items = [], lines, vouchers, vouche
       </div>);
     if (detail.kind === "profit") return (
       <div><BackHeader title={`Profit — ${periodLabel(period)}`} onBack={back} />
-        <div className="grid md:grid-cols-2 gap-6"><div><h3 className="font-display text-base mb-2">Income</h3><LedgerRows rows={incomeRows} /></div><div><h3 className="font-display text-base mb-2">Expenses</h3><LedgerRows rows={expenseAll} /></div></div>
+        <div className="grid md:grid-cols-2 gap-6"><div><h3 className="font-display text-base mb-2">Income</h3><LedgerRows rows={[...incomeRows, ...(closingG ? [{ id: null, name: "Closing stock (as per products)", amount: closingG.cur }] : [])]} /></div><div><h3 className="font-display text-base mb-2">Expenses</h3><LedgerRows rows={[...(openingG ? [{ id: null, name: "Opening stock (as per products)", amount: openingG.cur }] : []), ...expenseAll]} /></div></div>
         <div className="mt-4 flex justify-between bg-black text-white rounded px-4 py-3 text-sm font-semibold"><span>Profit</span><span className="tabnum" aria-label="Profit total">{inr(profit)}</span></div>
-        <p className="text-[11px] text-gray-400 mt-2">Income minus expenses posted in this period. It does not include the change in closing stock.</p>
+        <p className="text-[11px] text-gray-400 mt-2">Income less expenses for the period, plus the closing stock and less the opening stock (valued from your products at weighted average cost), so it matches the Profit & Loss.</p>
+      </div>);
+    if (detail.kind === "item") {
+      const rg = itemRegister(items, detail.itemId, voucherItems, vouchers, from, to);
+      if (!rg) return <div><BackHeader title="Product register" onBack={() => setDetail({ kind: "stock" })} /><p className="text-sm text-gray-400">This product was not found.</p></div>;
+      const lineRow = (label, o, strong) => <tr key={label} className={`border-b border-gray-100 ${strong ? "font-semibold bg-gray-50" : ""}`}><td className="py-2 pr-2">{label}</td><td className="py-2 pr-2 text-right tabnum">{o.qty} {rg.item.unit}</td><td className="py-2 pr-2 text-right tabnum">{o.qty ? fmt(o.rate) : "—"}</td><td className="py-2 text-right tabnum">{fmt(o.amount)}</td></tr>;
+      return (
+        <div><BackHeader title={`${rg.item.name} — register`} onBack={() => setDetail({ kind: "stock" })} />
+          <p className="text-xs text-gray-500 mb-3">{periodLabel(period)}{rg.item.code ? ` · Item code ${rg.item.code}` : ""}</p>
+          <div className="overflow-x-auto"><table className="w-full text-sm min-w-[480px]" aria-label="Product register">
+            <thead><tr className="text-left text-xs text-gray-400 border-b border-gray-200"><th className="py-2 pr-2">&nbsp;</th><th className="py-2 pr-2 text-right">Quantity</th><th className="py-2 pr-2 text-right">Rate</th><th className="py-2 text-right">Amount</th></tr></thead>
+            <tbody>
+              {lineRow("Opening balance", rg.opening, true)}
+              {lineRow("Purchases", rg.purchases)}
+              {rg.purchaseReturns.qty > 0 && lineRow("Less: purchase returns", rg.purchaseReturns)}
+              {lineRow("Sales", rg.sales)}
+              {rg.salesReturns.qty > 0 && lineRow("Less: sales returns", rg.salesReturns)}
+              {lineRow("Closing balance", rg.closing, true)}
+            </tbody></table></div>
+          <h3 className="font-display text-base mt-6 mb-2">Movements</h3>
+          {rg.movements.length === 0 ? <p className="text-sm text-gray-400">No purchases or sales in this period.</p> : (
+            <div className="overflow-x-auto"><table className="w-full text-sm min-w-[520px]" aria-label="Product movements"><thead><tr className="text-left text-xs text-gray-400 border-b border-gray-200"><th className="py-2 pr-2">Date</th><th className="py-2 pr-2">Voucher</th><th className="py-2 pr-2">Type</th><th className="py-2 pr-2 text-right">Quantity</th><th className="py-2 pr-2 text-right">Rate</th><th className="py-2 text-right">Amount</th></tr></thead>
+              <tbody>{rg.movements.map((m, i) => <tr key={i} className="border-b border-gray-100"><td className="py-1.5 pr-2 whitespace-nowrap">{dmy(m.date)}</td><td className="py-1.5 pr-2">{m.no}</td><td className="py-1.5 pr-2">{m.type}</td><td className="py-1.5 pr-2 text-right tabnum">{m.qty}</td><td className="py-1.5 pr-2 text-right tabnum">{fmt(m.rate)}</td><td className="py-1.5 text-right tabnum">{fmt(m.amount)}</td></tr>)}</tbody></table></div>)}
+          <p className="text-[11px] text-gray-400 mt-3">Rate is the amount divided by the quantity (before GST, after any discount). The opening and closing balances are valued at weighted average cost. Returns are shown separately.</p>
+        </div>);
+    }
+    if (detail.kind === "ratios") return (
+      <div><BackHeader title={`Ratios — ${periodLabel(period)}`} onBack={back} />
+        <div className="overflow-x-auto"><table className="w-full text-sm min-w-[640px]" aria-label="All ratios"><thead><tr className="text-left text-xs text-gray-400 border-b border-gray-200"><th className="py-2 pr-2">Ratio</th><th className="py-2 pr-2 text-right">Value</th><th className="py-2 pr-2">How it is worked out</th><th className="py-2">What it tells you</th></tr></thead>
+          <tbody>{ratios.map((r) => <tr key={r.key} className="border-b border-gray-100 align-top"><td className="py-2.5 pr-2 font-medium">{r.label}</td><td className="py-2.5 pr-2 text-right tabnum font-semibold" data-testid={`ratio-detail-${r.key}`}>{ratioText(r)}</td><td className="py-2.5 pr-2 text-xs text-gray-600">{r.formula}<div className="text-gray-400">{r.inputs}</div></td><td className="py-2.5 text-xs text-gray-600">{r.meaning}</td></tr>)}</tbody></table></div>
+        <p className="text-[11px] text-gray-400 mt-3">Worked out from the same figures as your Profit & Loss and Balance Sheet for this period. A dash means it cannot be worked out yet (for example, no sales or no stock). Green, amber and red are rules of thumb, not advice.</p>
       </div>);
     if (detail.kind === "stock") return (
       <div><BackHeader title={`Inventory register — as at ${asAt}`} onBack={back} />
         {stock.rows.length === 0 ? <p className="text-sm text-gray-400">No product is set to “Affects inventory”. Tick it on a product to track its stock.</p> : (
           <div className="overflow-x-auto"><table className="w-full text-sm" aria-label="Inventory register"><thead><tr className="text-left text-xs text-gray-400 border-b border-gray-200"><th className="py-2 pr-2">Item</th><th className="py-2 pr-2 text-right">Quantity</th><th className="py-2 pr-2 text-right">Average cost</th><th className="py-2 text-right">Value</th></tr></thead>
-            <tbody>{stock.rows.map((r) => <tr key={r.itemId} className="border-b border-gray-100"><td className="py-2 pr-2">{r.name}{r.negative && <span className="ml-2 text-[10px] bg-red-50 text-red-700 px-1.5 py-0.5 rounded">sold more than in stock</span>}</td><td className="py-2 pr-2 text-right tabnum">{r.qty} {r.unit}</td><td className="py-2 pr-2 text-right tabnum">₹{fmt(r.avgCost)}</td><td className="py-2 text-right tabnum">₹{fmt(r.value)}</td></tr>)}</tbody>
+            <tbody>{stock.rows.map((r) => <tr key={r.itemId} className="border-b border-gray-100"><td className="py-2 pr-2"><button type="button" aria-label={`Open register ${r.name}`} onClick={() => setDetail({ kind: "item", itemId: r.itemId })} className="text-blue-700 underline text-left">{r.name}</button>{r.negative && <span className="ml-2 text-[10px] bg-red-50 text-red-700 px-1.5 py-0.5 rounded">sold more than in stock</span>}</td><td className="py-2 pr-2 text-right tabnum">{r.qty} {r.unit}</td><td className="py-2 pr-2 text-right tabnum">₹{fmt(r.avgCost)}</td><td className="py-2 text-right tabnum">₹{fmt(r.value)}</td></tr>)}</tbody>
             <tfoot><tr className="font-semibold border-t-2 border-black"><td className="py-2" colSpan={3}>Total stock value</td><td className="py-2 text-right tabnum">₹{fmt(stock.totalValue)}</td></tr></tfoot></table></div>)}
         <p className="text-[11px] text-gray-400 mt-3">Worked out from your opening stock and final purchase and sales bills, at weighted average cost. It is a register for your information; it does not post to the books.</p>
       </div>);
@@ -157,14 +200,23 @@ export default function Dashboard({ ledgers, items = [], lines, vouchers, vouche
         ))}
       </div>
 
+      <div className="mb-8" aria-label="Key ratios">
+        <div className="flex items-center justify-between mb-2"><h3 className="font-display text-base">Key ratios</h3><button type="button" onClick={() => setDetail({ kind: "ratios" })} className="text-xs text-blue-700 underline">All ratios and how they are worked out</button></div>
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+          {ratios.filter((r) => ["current", "quick", "gross", "net", "debtordays", "debtequity"].includes(r.key)).map((r) => (
+            <div key={r.key} className={`rounded-lg border p-3 ${TONE[r.status]}`} aria-label={r.label} title={`${r.formula}: ${r.inputs}`}><div className="text-[11px] opacity-70">{r.label}</div><div className="font-display text-xl tabnum" data-testid={`ratio-${r.key}`}>{ratioText(r)}</div></div>
+          ))}
+        </div>
+      </div>
+
       <div className="grid md:grid-cols-2 gap-6">
         <div>
           <h3 className="font-display text-base mb-3">Monthly Income vs Expenses</h3>
           {chartData.length === 0 ? <p className="text-sm text-gray-400">No transactions in this period.</p> : (
             <>
               <div className="h-64"><ResponsiveContainer width="100%" height="100%"><BarChart data={chartData}><CartesianGrid strokeDasharray="3 3" stroke="#eee" /><XAxis dataKey="label" tick={{ fontSize: 11 }} /><YAxis tick={{ fontSize: 11 }} /><Tooltip formatter={(v) => inr(v)} /><Legend wrapperStyle={{ fontSize: 12 }} /><Bar dataKey="Income" fill="#16a34a" radius={[3, 3, 0, 0]} /><Bar dataKey="Expenses" fill="#f97316" radius={[3, 3, 0, 0]} /></BarChart></ResponsiveContainer></div>
-              <table className="w-full text-xs mt-2" aria-label="Monthly summary"><thead><tr className="text-gray-400 text-left"><th className="py-1 font-medium">Month</th><th className="text-right font-medium">Income</th><th className="text-right font-medium">Expenses</th></tr></thead>
-                <tbody>{monthly.map((m) => <tr key={m.month} className="border-t border-gray-100"><td className="py-1">{m.label}</td><td className="text-right tabnum">{inr(m.income)}</td><td className="text-right tabnum">{inr(m.expense)}</td></tr>)}</tbody></table>
+              <details className="mt-2"><summary className="text-xs text-gray-500 cursor-pointer">Show the figures</summary><table className="w-full text-xs mt-2" aria-label="Monthly summary"><thead><tr className="text-gray-400 text-left"><th className="py-1 font-medium">Month</th><th className="text-right font-medium">Income</th><th className="text-right font-medium">Expenses</th></tr></thead>
+                <tbody>{monthly.map((m) => <tr key={m.month} className="border-t border-gray-100"><td className="py-1">{m.label}</td><td className="text-right tabnum">{inr(m.income)}</td><td className="text-right tabnum">{inr(m.expense)}</td></tr>)}</tbody></table></details>
             </>)}
         </div>
         <div>
@@ -179,24 +231,31 @@ export default function Dashboard({ ledgers, items = [], lines, vouchers, vouche
         </div>
       </div>
       <div className="grid md:grid-cols-2 gap-6 mt-8">
-        <div>
-          <h3 className="font-display text-base mb-3">Sales vs Purchases</h3>
-          {spData.length === 0 ? <p className="text-sm text-gray-400">No bills in this period.</p> : (
-            <>
-              <div className="h-64"><ResponsiveContainer width="100%" height="100%"><BarChart data={spData.map((m) => ({ label: m.label, Sales: m.sales, Purchases: m.purchases }))}><CartesianGrid strokeDasharray="3 3" stroke="#eee" /><XAxis dataKey="label" tick={{ fontSize: 11 }} /><YAxis tick={{ fontSize: 11 }} /><Tooltip formatter={(v) => inr(v)} /><Legend wrapperStyle={{ fontSize: 12 }} /><Bar dataKey="Sales" fill="#2563eb" radius={[3, 3, 0, 0]} /><Bar dataKey="Purchases" fill="#f59e0b" radius={[3, 3, 0, 0]} /></BarChart></ResponsiveContainer></div>
-              <table className="w-full text-xs mt-2" aria-label="Sales and purchases by month"><thead><tr className="text-gray-400 text-left"><th className="py-1 font-medium">Month</th><th className="text-right font-medium">Sales</th><th className="text-right font-medium">Purchases</th></tr></thead>
-                <tbody>{spData.map((m) => <tr key={m.month} className="border-t border-gray-100"><td className="py-1">{m.label}</td><td className="text-right tabnum">{inr(m.sales)}</td><td className="text-right tabnum">{inr(m.purchases)}</td></tr>)}</tbody></table>
-            </>)}
+        <div aria-label="Recent transactions">
+          <h3 className="font-display text-base mb-3">Recent transactions</h3>
+          {recent.length === 0 ? <p className="text-sm text-gray-400">Nothing recorded yet.</p> : (
+            <div className="divide-y divide-gray-100 border border-gray-200 rounded-lg">
+              {recent.map((r) => (
+                <button key={r.id} type="button" onClick={() => onOpenVoucher?.({ id: r.id, vtype: r.vtype })} className="w-full flex items-center justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-gray-50">
+                  <span className="min-w-0"><span className="text-[11px] text-gray-400">{r.type}</span> <b>{r.no}</b>{r.draft && <span className="ml-1 text-[10px] bg-gray-100 text-gray-600 px-1.5 py-0.5 rounded-full">draft</span>}<div className="text-xs text-gray-500 truncate">{r.party || "—"}</div></span>
+                  <span className="text-right shrink-0"><span className="tabnum">{inr(r.amount)}</span><div className="text-[11px] text-gray-400">{dmy(r.date)}</div></span>
+                </button>
+              ))}
+            </div>)}
         </div>
-        <div>
-          <h3 className="font-display text-base mb-3">Top customers</h3>
-          {custShares.length === 0 ? <p className="text-sm text-gray-400">No sales in this period.</p> : (
+        <div aria-label="Suggested purchases">
+          <h3 className="font-display text-base mb-3">Suggested purchases <span className="text-xs font-normal text-gray-400">what has been selling</span></h3>
+          {trackedCount > 0 ? (
+            buyList.length === 0 ? <p className="text-sm text-gray-400">Nothing needs buying right now. Stock is enough for what is selling.</p> : (
+              <div className="divide-y divide-gray-100 border border-gray-200 rounded-lg">
+                {buyList.map((r) => <div key={r.itemId} className="px-3 py-2 text-sm"><div className="flex justify-between gap-2"><b>{r.name}</b><span className="tabnum font-semibold">Buy {r.suggest} {r.unit}</span></div><div className="text-xs text-gray-500">{r.reason}</div></div>)}
+              </div>)
+          ) : topSold.length === 0 ? <p className="text-sm text-gray-400">No product sales yet. Tick “Affects inventory” on a product to get purchase suggestions from its stock.</p> : (
             <>
-              <div className="h-56"><ResponsiveContainer width="100%" height="100%"><PieChart><Pie data={custShares} dataKey="value" nameKey="name" outerRadius={80} onClick={(d) => d?.id && d.id !== "others" && openLedger(d.id)}>{custShares.map((_, i) => <Cell key={i} fill={PIE_COLORS[i % PIE_COLORS.length]} cursor="pointer" />)}</Pie><Tooltip formatter={(v) => inr(v)} /></PieChart></ResponsiveContainer></div>
-              <div className="space-y-1" aria-label="Top customers list">
-                {custShares.map((c, i) => <button key={c.id} type="button" disabled={c.id === "others"} aria-label={c.id === "others" ? "Other customers" : `Customer ${c.name}`} onClick={() => openLedger(c.id)} className="w-full flex items-center justify-between text-sm hover:bg-gray-50 rounded px-2 py-1 disabled:hover:bg-transparent"><span className="flex items-center gap-2"><span className="w-2.5 h-2.5 rounded-sm" style={{ background: PIE_COLORS[i % PIE_COLORS.length] }} />{c.name}</span><span className="tabnum text-gray-600">{inr(c.value)} <span className="text-xs text-gray-400">{custTotal ? Math.round((c.value / custTotal) * 100) : 0}%</span></span></button>)}
-              </div>
+              <p className="text-xs text-gray-500 mb-2">You are not tracking stock yet, so here is what sold most in the last 90 days. Tick “Affects inventory” on a product (with its opening quantity) to get exact quantities to buy.</p>
+              <div className="divide-y divide-gray-100 border border-gray-200 rounded-lg">{topSold.map((r) => <div key={r.itemId} className="px-3 py-2 text-sm flex justify-between"><b>{r.name}</b><span className="tabnum">Sold {r.sold} {r.unit}</span></div>)}</div>
             </>)}
+          <button type="button" onClick={() => onNavigate?.("reports")} className="text-xs text-blue-700 underline mt-2">See all suggestions in Reports → Smart inventory</button>
         </div>
       </div>
     </div>

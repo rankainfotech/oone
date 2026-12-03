@@ -42,6 +42,37 @@ export function ExpenseLedgerPicker({ ledgers, value, onChange, businessId, relo
   );
 }
 
+/** Picks the kind of income (Commission, Interest, Rent received...), shows whether it is Direct or Indirect, and can create a new one. */
+export function IncomeLedgerPicker({ ledgers, value, onChange, businessId, reload, showToast }) {
+  const [creating, setCreating] = useState(false);
+  const [name, setName] = useState(""); const [group, setGroup] = useState("indirect_income");
+  const options = ledgers.filter((l) => ["direct_income", "indirect_income"].includes(l.group_key)).map((l) => ({ id: l.id, label: l.name, sublabel: l.group_key === "direct_income" ? "Direct income" : "Indirect income" })).sort((a, b) => a.label.localeCompare(b.label));
+  const save = async () => {
+    if (!name.trim()) { showToast("Give the type of income a name."); return; }
+    try { const id = await api.saveLedger({ id: null, business_id: businessId, kind: "other", name: name.trim(), group_key: group, opening_balance: 0, opening_side: "Cr" }); await reload(); onChange(id); setCreating(false); }
+    catch (e) { showToast(/duplicate|unique/i.test(e.message) ? "A ledger with this name already exists." : e.message); }
+  };
+  return (
+    <>
+      <CreatablePicker options={options} value={value} onChange={onChange} placeholder="Choose the type of income (e.g. Commission, Interest)" createLabel="New type of income" onCreate={(q) => { setName(q); setGroup("indirect_income"); setCreating(true); }} />
+      {creating && (
+        <Modal title="New type of income" onClose={() => setCreating(false)}>
+          <div className="space-y-3">
+            <Field label="Name *"><input autoFocus aria-label="Income name" className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Commission Received" /></Field>
+            <Field label="Direct or indirect income?">
+              <div className="space-y-2" role="radiogroup" aria-label="Income type">
+                <label className="flex items-start gap-2 text-sm"><input type="radio" name="income-group" aria-label="Direct income" checked={group === "direct_income"} onChange={() => setGroup("direct_income")} /> <span><b>Direct income</b> — earned from the main activity of the business (for example job work, service charges on goods).</span></label>
+                <label className="flex items-start gap-2 text-sm"><input type="radio" name="income-group" aria-label="Indirect income" checked={group === "indirect_income"} onChange={() => setGroup("indirect_income")} /> <span><b>Indirect income</b> — other income (for example interest, commission, rent received, discount received).</span></label>
+              </div>
+            </Field>
+            <button onClick={save} className="w-full bg-black text-white rounded py-2.5 text-sm font-medium">Save type of income</button>
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+}
+
 function JournalForm({ businessId, ledgers, existing, existingLines, business, onCancel, onSaved, showToast }) {
   const settings = business?.settings || {};
   const keyRef = useRef(0);

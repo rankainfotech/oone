@@ -2,7 +2,7 @@ import React, { useState, useMemo } from "react";
 import { ChevronRight, ChevronDown, Printer, Download } from "lucide-react";
 import * as XLSX from "xlsx";
 import { todayISO, inputCls } from "../../shared";
-import { buildStatements, fyStartYear, shiftYear, safeFileName } from "./calc";
+import { buildStatements, statementStock, fyStartYear, shiftYear, safeFileName } from "./calc";
 import { plRows, bsRows, schedules, statementHtml, buildStatementSheets, money, periodText } from "./statementOutput";
 import { printHtml } from "./Invoice";
 
@@ -35,7 +35,7 @@ function StatementTable({ list, ariaLabel, showPrev, curLabel, prevLabel, open, 
 }
 
 /** Profit & Loss Account and Balance Sheet: expandable groups, previous year, vertical or horizontal, print and Excel. */
-export default function Statements({ kind, ledgers, lines, vouchers, business }) {
+export default function Statements({ kind, ledgers, lines, vouchers, business, items = [], voucherItems = [] }) {
   const today = todayISO(); const curFY = fyStartYear(today);
   const earliest = useMemo(() => vouchers.reduce((m, v) => (v.vdate && v.vdate < m ? v.vdate : m), today), [vouchers, today]);
   const firstFY = Math.max(fyStartYear(earliest), curFY - 15);
@@ -45,9 +45,12 @@ export default function Statements({ kind, ledgers, lines, vouchers, business })
   const [upTo, setUpTo] = useState(today < endOf(curFY) ? today : endOf(curFY));
   const [compare, setCompare] = useState(false);
   const [layout, setLayout] = useState("vertical");
+  const [prevMode, setPrevMode] = useState("full");
   const [open, setOpen] = useState(() => new Set());
   const from = `${fy}-04-01`;
-  const st = useMemo(() => buildStatements({ ledgers, lines, vouchers, from, to: upTo, prevFrom: shiftYear(from, -1), prevTo: shiftYear(upTo, -1), entityType: business?.entity_type }), [ledgers, lines, vouchers, from, upTo, business?.entity_type]);
+  const prevFrom = shiftYear(from, -1), prevTo = prevMode === "full" ? `${fy}-03-31` : shiftYear(upTo, -1);   // the whole previous financial year, or the same days a year earlier
+  const stock = useMemo(() => statementStock(items, voucherItems, vouchers, from, upTo, prevFrom, prevTo), [items, voucherItems, vouchers, from, upTo, prevFrom, prevTo]);
+  const st = useMemo(() => buildStatements({ ledgers, lines, vouchers, from, to: upTo, prevFrom, prevTo, entityType: business?.entity_type, stock }), [ledgers, lines, vouchers, from, upTo, prevFrom, prevTo, business?.entity_type, stock]);
   const showPrev = compare && st.hasPrev;
   const title = kind === "bs" ? "Balance Sheet" : st.entity.plTitle;
   const rows = kind === "bs" ? bsRows(st, layout) : plRows(st, layout);
@@ -66,6 +69,7 @@ export default function Statements({ kind, ledgers, lines, vouchers, business })
         <label className="text-xs text-gray-500">Financial year<select aria-label="Financial year" className={inputCls + " !w-auto block"} value={fy} onChange={(e) => pickFy(Number(e.target.value))}>{fyList.map((y) => <option key={y} value={y}>{`${y}-${String(y + 1).slice(-2)}`}</option>)}</select></label>
         <label className="text-xs text-gray-500">{kind === "bs" ? "As at" : "Up to"}<input type="date" aria-label="Up to date" className={inputCls + " !w-auto block"} value={upTo} min={from} max={endOf(fy)} onChange={(e) => e.target.value && setUpTo(e.target.value)} /></label>
         <label className="flex items-center gap-2 text-sm pb-2"><input type="checkbox" aria-label="Compare with previous year" checked={compare} onChange={(e) => setCompare(e.target.checked)} /> Compare with previous year</label>
+        <label className="text-xs text-gray-500">Previous year shows<select aria-label="Previous year shows" className={inputCls + " !w-auto block"} value={prevMode} onChange={(e) => setPrevMode(e.target.value)}><option value="full">The full financial year</option><option value="same">The same period last year</option></select></label>
         <div className="flex gap-1 pb-1" role="group" aria-label="Layout">{["vertical", "horizontal"].map((k) => <button key={k} aria-pressed={layout === k} onClick={() => setLayout(k)} className={`text-xs rounded px-3 py-1.5 border capitalize ${layout === k ? "bg-black text-white border-black" : "border-gray-300 text-gray-600 hover:border-black"}`}>{k}</button>)}</div>
         <div className="flex gap-2 pb-1 ml-auto">
           <button onClick={() => setOpen(new Set(schedules(st).map((g) => g.key)))} className="text-xs border border-gray-300 rounded px-3 py-1.5 hover:border-black">Expand all</button>
@@ -82,7 +86,7 @@ export default function Statements({ kind, ledgers, lines, vouchers, business })
           <div><h3 className="font-display text-base mb-1">{rows.rightTitle}</h3><StatementTable list={rows.right} ariaLabel={rows.rightTitle} showPrev={showPrev} curLabel={curLabel} prevLabel={prevLabel} open={open} toggle={toggle} /></div>
         </div>
       ) : <StatementTable list={rows} ariaLabel={title} showPrev={showPrev} curLabel={curLabel} prevLabel={prevLabel} open={open} toggle={toggle} />}
-      <p className="text-[11px] text-gray-400 mt-4">Click a group to see its ledgers. The printed and Excel versions show each group with a schedule number and the ledger-wise breakup in the schedules that follow, with the previous financial year beside it. The result of earlier years is shown as “brought forward”. Closing stock is not adjusted in the profit; the profit is income less expenses as posted.</p>
+      <p className="text-[11px] text-gray-400 mt-4">Click a group to see its ledgers. The printed and Excel versions show each group with a schedule number and the ledger-wise breakup in the schedules that follow, with the previous financial year beside it. The result of earlier years is shown as “brought forward”. Closing stock is valued from your products (weighted average cost): opening stock goes on the cost side and closing stock on the income side, and the stock is also shown under Stock-in-hand with its item-wise schedule. The stock your products started with appears as its own line under capital, so it is not counted as profit.</p>
     </div>
   );
 }

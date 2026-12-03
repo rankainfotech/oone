@@ -696,13 +696,18 @@ export function stockRegister(items, voucherItems, vouchers, asOf) {
   const state = Object.fromEntries(tracked.map((i) => { const q = Number(i.opening_qty) || 0, a = Number(i.opening_amount) || 0; return [i.id, { qty: q, value: a, avg: q > 0 ? a / q : 0 }]; }));
   const events = voucherItems.filter((x) => x.item_id && state[x.item_id] && vById[x.voucher_id])
     .map((x) => ({ x, v: vById[x.voucher_id] }))
-    .filter(({ v }) => isFinal(v) && (v.vtype === "purchase_invoice" || v.vtype === "sales_invoice") && (!asOf || v.vdate <= asOf))
+    .filter(({ v }) => isFinal(v) && ["purchase_invoice", "sales_invoice", "credit_note", "debit_note"].includes(v.vtype) && (!asOf || v.vdate <= asOf))
     .sort((a, b) => (a.v.vdate === b.v.vdate ? String(a.v.voucher_no).localeCompare(String(b.v.voucher_no)) : a.v.vdate < b.v.vdate ? -1 : 1));
   for (const { x, v } of events) {
     const s = state[x.item_id]; const q = Number(x.qty) || 0;
     if (v.vtype === "purchase_invoice") {
       const amt = (Number(x.amount) || 0) - (Number(x.extra?.discount) || 0);
       s.qty += q; s.value += amt; if (s.qty > 0) s.avg = s.value / s.qty;
+    } else if (v.vtype === "credit_note") {                       // goods came back: back into stock at the average cost
+      s.qty += q; s.value += q * (s.avg || 0); if (s.qty > 0) s.avg = s.value / s.qty;
+    } else if (v.vtype === "debit_note") {                        // goods sent back to the supplier: out at what they cost on that bill
+      const amt = (Number(x.amount) || 0) - (Number(x.extra?.discount) || 0);
+      s.qty -= q; s.value = s.qty > 0 ? Math.max(0, s.value - amt) : 0; if (s.qty > 0) s.avg = s.value / s.qty;
     } else {
       const cost = s.qty > 0 ? s.avg * Math.min(q, s.qty) : 0;
       s.qty -= q; s.value = s.qty > 0 ? Math.max(0, s.value - cost) : 0;
@@ -1151,7 +1156,7 @@ const BS_ASSET_GROUPS = ["fixed_assets", "investments", "stock_in_hand", "sundry
  * Balance does: the result brought forward is everything earlier than this year (including opening balances of
  * income and expense ledgers), and the year's result is shown on its own line.
  */
-export function buildStatements({ ledgers, lines, vouchers, from, to, prevFrom = null, prevTo = null, entityType }) {
+export function buildStatements({ ledgers, lines, vouchers, from, to, prevFrom = null, prevTo = null, entityType, stock = null }) {
   const entity = entityInfo(entityType);
   const dates = Object.fromEntries(vouchers.map((v) => [v.id, v.vdate]));
   const hasPrev = !!(prevFrom && prevTo);
@@ -1181,18 +1186,45 @@ export function buildStatements({ ledgers, lines, vouchers, from, to, prevFrom =
   const secs = Object.fromEntries(Object.entries(PL_SECTIONS).map(([sec, keys]) => [sec, keys.map((k) => mkGroup(k, "yearVal")).filter(Boolean)]));
   const tot = (groups, f) => round2(groups.reduce((s, g) => s + g[f], 0));
   const two = (f) => ({ cur: f("cur"), prev: hasPrev ? f("prev") : 0 });
+  // any group not in the usual lists is still shown (so the Balance Sheet can never leave a ledger out)
+  const known = new Set([...BS_LIABILITY_GROUPS, ...BS_ASSET_GROUPS, ...Object.values(PL_SECTIONS).flat()]);
+  const extraKeys = [...new Set(ledgers.filter((l) => !known.has(l.group_key) && !["income", "expense"].includes(nat(l))).map((l) => l.group_key))];
+  const liabilities = [...BS_LIABILITY_GROUPS, ...extraKeys.filter((k) => groupInfo(k).nature === "liability")].map((k) => mkGroup(k, "bsVal")).filter(Boolean);
+  const assets = [...BS_ASSET_GROUPS, ...extraKeys.filter((k) => groupInfo(k).nature !== "liability")].map((k) => mkGroup(k, "bsVal")).filter(Boolean);
+
+  // closing stock (valued from the products) and opening stock
+  const snap = (which, kind) => (stock && stock[which] ? stock[which][kind] : null);
+  const stockLedgers = (kind) => { const by = new Map(); for (const [w, key] of [["cur", "cur"], ["prev", "prev"]]) for (const r of snap(w, kind)?.rows || []) { if (!r.value) continue; const e = by.get(r.itemId) || { id: "stock:" + r.itemId, name: r.name, cur: 0, prev: 0 }; e[key] = r.value; by.set(r.itemId, e); } return [...by.values()].sort((a, b) => a.name.localeCompare(b.name)); };
+  const stockTotal = (which, kind) => round2(snap(which, kind)?.totalValue || 0);
+  const hasStock = !!(stock && stock.cur);
+  const sCurClose = stockTotal("cur", "closing"), sCurOpen = stockTotal("cur", "opening"), sPrevClose = hasPrev ? stockTotal("prev", "closing") : 0, sPrevOpen = hasPrev ? stockTotal("prev", "opening") : 0;
+  const s0 = hasStock ? round2(stock.opening0 || 0) : 0;
+  if (hasStock) {
+    const mk = (key, name, kind) => { const lg = stockLedgers(kind); return { key, name, stock: true, ledgers: lg, cur: stockTotal("cur", kind), prev: hasPrev ? stockTotal("prev", kind) : 0 }; };
+    const op = mk("opening_stock", "Opening Stock", "opening"), cl = mk("closing_stock", "Closing Stock", "closing");
+    if (op.ledgers.length) secs.cost.unshift(op);
+    if (cl.ledgers.length) secs.sales.push(cl);
+    if (cl.ledgers.length) {
+      const g = assets.find((x) => x.key === "stock_in_hand");
+      if (g) { g.ledgers = [...g.ledgers, ...cl.ledgers]; g.cur = round2(g.cur + cl.cur); g.prev = round2(g.prev + cl.prev); }
+      else assets.push({ key: "stock_in_hand", name: groupInfo("stock_in_hand").name, ledgers: cl.ledgers, cur: cl.cur, prev: cl.prev });
+      const order = [...BS_ASSET_GROUPS, ...extraKeys]; assets.sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
+    }
+  }
   const sales = two((f) => tot(secs.sales, f)), cost = two((f) => tot(secs.cost, f)), indInc = two((f) => tot(secs.indirectIncome, f)), indExp = two((f) => tot(secs.indirectExp, f));
   const grossProfit = two((f) => round2(sales[f] - cost[f]));
   const netResult = two((f) => round2(grossProfit[f] + indInc[f] - indExp[f]));
-  const liabilities = BS_LIABILITY_GROUPS.map((k) => mkGroup(k, "bsVal")).filter(Boolean);
-  const assets = BS_ASSET_GROUPS.map((k) => mkGroup(k, "bsVal")).filter(Boolean);
-  const bf = two((f) => data[f].bf), yr = two((f) => data[f].year);
-  const totalLiab = two((f) => round2(tot(liabilities, f) + bf[f] + yr[f])), totalAssets = two((f) => tot(assets, f));
+  // the result brought forward and the year's result include the change in stock; the stock the products started with is shown as its own line
+  const bf = { cur: round2(data.cur.bf + (hasStock ? sCurOpen - s0 : 0)), prev: hasPrev ? round2(data.prev.bf + (hasStock ? sPrevOpen - s0 : 0)) : 0 };
+  const yr = { cur: round2(data.cur.year + (hasStock ? sCurClose - sCurOpen : 0)), prev: hasPrev ? round2(data.prev.year + (hasStock ? sPrevClose - sPrevOpen : 0)) : 0 };
+  const opening0 = { cur: s0, prev: hasPrev ? s0 : 0 };
+  const totalLiab = two((f) => round2(tot(liabilities, f) + bf[f] + yr[f] + opening0[f])), totalAssets = two((f) => tot(assets, f));
   let note = 0; [...liabilities, ...assets, ...Object.values(secs).flat()].forEach((g) => { g.note = ++note; });
   return {
     entity, hasPrev, periods,
     pl: { sections: secs, totals: { sales, cost, grossProfit, indirectIncome: indInc, indirectExpenses: indExp, netResult } },
-    bs: { liabilities, assets, bf, year: yr, totals: { liabilities: totalLiab, assets: totalAssets }, balanced: { cur: Math.abs(totalLiab.cur - totalAssets.cur) < 0.01, prev: !hasPrev || Math.abs(totalLiab.prev - totalAssets.prev) < 0.01 } },
+    hasStock,
+    bs: { liabilities, assets, bf, year: yr, opening0, totals: { liabilities: totalLiab, assets: totalAssets }, balanced: { cur: Math.abs(totalLiab.cur - totalAssets.cur) < 0.01, prev: !hasPrev || Math.abs(totalLiab.prev - totalAssets.prev) < 0.01 } },
   };
 }
 
@@ -1338,4 +1370,87 @@ export function monthlySalesPurchases(vouchers, from, to) {
 export function topCustomerShares(vouchers, ledgers, from, to, n = 5) {
   const t = topCustomers(vouchers, ledgers, from, to, 1000); const top = t.rows.slice(0, n); const rest = round2(t.rows.slice(n).reduce((s, r) => s + r.sales, 0));
   return [...top.map((r) => ({ id: r.id, name: r.name, value: r.sales })), ...(rest > 0 ? [{ id: "others", name: "Others", value: rest }] : [])];
+}
+
+// ======================= stock for the statements, item register, ratios, recent entries =======================
+/** The stock figures the statements need: closing stock at the end of each period, opening stock at its start, and the stock the products began with. */
+export function statementStock(items, voucherItems, vouchers, from, to, prevFrom = null, prevTo = null) {
+  const tracked = items.filter((i) => i.affects_inventory);
+  if (!tracked.length) return null;
+  const at = (d) => stockRegister(items, voucherItems, vouchers, d);
+  const per = (f, t) => ({ opening: at(addDaysIso(f, -1)), closing: at(t) });
+  return { opening0: round2(tracked.reduce((s, i) => s + (Number(i.opening_amount) || 0), 0)), cur: per(from, to), ...(prevFrom && prevTo ? { prev: per(prevFrom, prevTo) } : {}) };
+}
+
+/** One product's opening, purchases, sales and closing (quantity, rate and amount) over a period, with every movement. */
+export function itemRegister(items, itemId, voucherItems, vouchers, from, to) {
+  const item = items.find((i) => i.id === itemId); if (!item) return null;
+  const vById = Object.fromEntries(vouchers.map((v) => [v.id, v]));
+  const rate = (a, q) => (q ? round2(a / q) : 0);
+  const rowAt = (d) => stockRegister(items, voucherItems, vouchers, d).rows.find((r) => r.itemId === itemId);
+  const tracked = !!item.affects_inventory;
+  const open = !tracked ? { qty: 0, value: 0 } : from ? (rowAt(addDaysIso(from, -1)) || { qty: 0, value: 0 }) : { qty: Number(item.opening_qty) || 0, value: Number(item.opening_amount) || 0 };
+  const close = !tracked ? { qty: 0, value: 0 } : (rowAt(to || "9999-12-31") || { qty: 0, value: 0 });
+  const kinds = { purchase_invoice: "purchases", debit_note: "purchaseReturns", sales_invoice: "sales", credit_note: "salesReturns" };
+  const sum = { purchases: { qty: 0, amount: 0 }, purchaseReturns: { qty: 0, amount: 0 }, sales: { qty: 0, amount: 0 }, salesReturns: { qty: 0, amount: 0 } };
+  const LAB = { purchase_invoice: "Purchase", debit_note: "Purchase return", sales_invoice: "Sale", credit_note: "Sales return" };
+  const movements = [];
+  for (const x of voucherItems) {
+    if (x.item_id !== itemId) continue; const v = vById[x.voucher_id]; const k = v && kinds[v.vtype];
+    if (!k || !isFinal(v) || !inRange(v.vdate, from, to)) continue;
+    const q = Number(x.qty) || 0, a = round2((Number(x.amount) || 0) - (Number(x.extra?.discount) || 0));
+    sum[k].qty = round2(sum[k].qty + q); sum[k].amount = round2(sum[k].amount + a);
+    movements.push({ date: v.vdate, no: v.voucher_no, type: LAB[v.vtype], qty: q, rate: rate(a, q), amount: a, kind: k });
+  }
+  movements.sort((a, b) => (a.date === b.date ? String(a.no).localeCompare(String(b.no)) : a.date < b.date ? -1 : 1));
+  const fin = (o) => ({ qty: o.qty, amount: o.amount, rate: rate(o.amount, o.qty) });
+  return { item: { id: item.id, name: item.name, unit: item.unit || "", code: item.item_code || "" }, tracked,
+    opening: { qty: round2(open.qty), amount: round2(open.value), rate: rate(open.value, open.qty) }, purchases: fin(sum.purchases), purchaseReturns: fin(sum.purchaseReturns), sales: fin(sum.sales), salesReturns: fin(sum.salesReturns),
+    closing: { qty: round2(close.qty), amount: round2(close.value), rate: rate(close.value, close.qty) }, movements };
+}
+
+/** The products sold most in the last N days (for businesses that do not track stock). */
+export function topSoldItems(items, voucherItems, vouchers, asOf, days = 90, n = 5) {
+  const vById = Object.fromEntries(vouchers.map((v) => [v.id, v])); const from = addDaysIso(asOf, -days); const by = {};
+  for (const x of voucherItems) { const v = vById[x.voucher_id]; if (!v || !isFinal(v) || !x.item_id || v.vdate <= from || v.vdate > asOf || !["sales_invoice", "credit_note"].includes(v.vtype)) continue; by[x.item_id] = round2((by[x.item_id] || 0) + (v.vtype === "credit_note" ? -1 : 1) * (Number(x.qty) || 0)); }
+  const nm = Object.fromEntries(items.map((i) => [i.id, i])); return Object.entries(by).filter(([, q]) => q > 0).sort((a, b) => b[1] - a[1]).slice(0, n).map(([id, q]) => ({ itemId: id, name: nm[id]?.name || "—", unit: nm[id]?.unit || "", sold: q }));
+}
+
+/** The latest entries of every kind, newest first. */
+export function recentTransactions(vouchers, ledgers, n = 10) {
+  const nm = Object.fromEntries(ledgers.map((l) => [l.id, l.name]));
+  return [...vouchers].filter((v) => v.vdate).sort((a, b) => (a.vdate === b.vdate ? String(b.created_at || b.voucher_no).localeCompare(String(a.created_at || a.voucher_no)) : a.vdate < b.vdate ? 1 : -1)).slice(0, n)
+    .map((v) => ({ id: v.id, vtype: v.vtype, type: VOUCHER_LABELS[v.vtype] || v.vtype, no: v.voucher_no, date: v.vdate, party: nm[v.party_ledger_id] || "", amount: round2(v.total), draft: v.meta?.status === "draft" }));
+}
+
+/** Business health ratios from the statements, each with its formula and the figures used. A ratio that cannot be worked out is null. */
+export function financialRatios(st, { salesGross = 0, purchasesGross = 0, days = 365 } = {}) {
+  const sumG = (list, keys) => round2(list.filter((g) => keys.includes(g.key)).reduce((s, g) => s + g.cur, 0));
+  const ca = sumG(st.bs.assets, ["cash_in_hand", "bank_accounts", "sundry_debtors", "stock_in_hand", "loans_advances"]);
+  const stockV = sumG(st.bs.assets, ["stock_in_hand"]), debtors = sumG(st.bs.assets, ["sundry_debtors"]);
+  const cl = sumG(st.bs.liabilities, ["current_liabilities", "duties_taxes", "sundry_creditors"]), creditors = sumG(st.bs.liabilities, ["sundry_creditors"]);
+  const debt = sumG(st.bs.liabilities, ["loans_liability"]);
+  const equity = round2(sumG(st.bs.liabilities, ["capital_account"]) + st.bs.bf.cur + st.bs.year.cur + (st.bs.opening0?.cur || 0));
+  const T = st.pl.totals; const sales = round2(st.pl.sections.sales.filter((g) => g.key === "sales_accounts").reduce((s, g) => s + g.cur, 0));
+  const closing = round2(st.pl.sections.sales.filter((g) => g.stock).reduce((s, g) => s + g.cur, 0)), opening = round2(st.pl.sections.cost.filter((g) => g.stock).reduce((s, g) => s + g.cur, 0));
+  const cogs = round2(T.cost.cur - closing), avgStock = round2((opening + closing) / 2);
+  const div = (a, b) => (b > 0.005 || b < -0.005 ? round2(a / b) : null);
+  const status = (v, good, ok) => (v === null ? "info" : v >= good ? "good" : v >= ok ? "ok" : "poor");
+  const lower = (v, good, ok) => (v === null ? "info" : v <= good ? "good" : v <= ok ? "ok" : "poor");
+  const cr = div(ca, cl), qr = div(ca - stockV, cl), gm = sales > 0 ? round2((T.grossProfit.cur / sales) * 100) : null, nm = sales > 0 ? round2((T.netResult.cur / sales) * 100) : null;
+  const dd = salesGross > 0 ? Math.round((debtors / salesGross) * days) : null, cd = purchasesGross > 0 ? Math.round((creditors / purchasesGross) * days) : null;
+  const inv = cogs > 0 && avgStock > 0 ? Math.round((avgStock / cogs) * days) : null, turn = cogs > 0 && avgStock > 0 ? round2(cogs / avgStock) : null;
+  const de = equity > 0 ? round2(debt / equity) : null;
+  return [
+    { key: "current", label: "Current ratio", value: cr, unit: "x", status: status(cr, 1.5, 1), formula: "Current assets ÷ current liabilities", inputs: `₹${ca} ÷ ₹${cl}`, meaning: "Can you pay what is due within a year? Above 1.5 is comfortable; below 1 is a warning." },
+    { key: "quick", label: "Quick ratio", value: qr, unit: "x", status: status(qr, 1, 0.7), formula: "(Current assets − stock) ÷ current liabilities", inputs: `(₹${ca} − ₹${stockV}) ÷ ₹${cl}`, meaning: "The same test without counting stock, which takes time to turn into cash." },
+    { key: "workingcapital", label: "Working capital", value: round2(ca - cl), unit: "₹", status: ca - cl > 0 ? "good" : "poor", formula: "Current assets − current liabilities", inputs: `₹${ca} − ₹${cl}`, meaning: "Money available to run the business day to day." },
+    { key: "gross", label: "Gross profit %", value: gm, unit: "%", status: gm === null ? "info" : gm < 0 ? "poor" : "info", formula: "Gross profit ÷ net sales × 100", inputs: `₹${T.grossProfit.cur} ÷ ₹${sales}`, meaning: "What is left from each ₹100 of sales after the cost of the goods." },
+    { key: "net", label: "Net profit %", value: nm, unit: "%", status: nm === null ? "info" : nm < 0 ? "poor" : "info", formula: "Net profit ÷ net sales × 100", inputs: `₹${T.netResult.cur} ÷ ₹${sales}`, meaning: "What you keep from each ₹100 of sales after all expenses." },
+    { key: "debtordays", label: "Debtor days", value: dd, unit: "days", status: lower(dd, 45, 90), formula: "Receivables ÷ sales (with GST) × days in the period", inputs: `₹${debtors} ÷ ₹${round2(salesGross)} × ${days}`, meaning: "How long customers take to pay you, on average." },
+    { key: "creditordays", label: "Creditor days", value: cd, unit: "days", status: "info", formula: "Payables ÷ purchases (with GST) × days in the period", inputs: `₹${creditors} ÷ ₹${round2(purchasesGross)} × ${days}`, meaning: "How long you take to pay your suppliers, on average." },
+    { key: "inventorydays", label: "Inventory days", value: inv, unit: "days", status: "info", formula: "Average stock ÷ cost of goods sold × days in the period", inputs: `₹${avgStock} ÷ ₹${cogs} × ${days}`, meaning: "How many days of sales your stock represents." },
+    { key: "turnover", label: "Inventory turnover", value: turn, unit: "x", status: "info", formula: "Cost of goods sold ÷ average stock", inputs: `₹${cogs} ÷ ₹${avgStock}`, meaning: "How many times your stock is sold and replaced in the period." },
+    { key: "debtequity", label: "Debt-equity ratio", value: de, unit: "x", status: lower(de, 1, 2), formula: "Loans ÷ owner's funds (capital + profits)", inputs: `₹${debt} ÷ ₹${equity}`, meaning: "How much you owe lenders for each ₹1 of your own money. Below 1 is comfortable." },
+  ];
 }
