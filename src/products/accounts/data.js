@@ -59,9 +59,12 @@ export async function fetchLedgers(businessId) {
 }
 export async function saveLedger(row) {
   const { id, cleaned } = cleanRow(row, ["opening_balance"]);
-  if (id) { const { error } = await supabase.from("acc_ledgers").update(cleaned).eq("id", id); if (error) throw error; return id; }
+  // the photograph column exists only after migration 018: it is sent only when there is a photo to keep or to clear (null)
+  if (!cleaned.photo && cleaned.photo !== null) delete cleaned.photo;
+  const photoProblem = (e) => (/photo/i.test(e.message || "") ? new Error("Photographs need migration 018. Run it once in Supabase, then save again.") : e);
+  if (id) { const { error } = await supabase.from("acc_ledgers").update(cleaned).eq("id", id); if (error) throw photoProblem(error); return id; }
   const { data, error } = await supabase.from("acc_ledgers").insert(cleaned).select().single();
-  if (error) throw error;
+  if (error) throw photoProblem(error);
   return data.id;
 }
 export async function deleteLedgerSafely(id) {
@@ -284,4 +287,26 @@ export async function deleteBankRow(id) {
 }
 export async function fetchTimesheetsPaged(businessId) {
   return fetchAllPages(() => supabase.from("acc_timesheets").select("*").eq("business_id", businessId).order("tdate", { ascending: false }).order("id"));
+}
+
+// ---------------- Product groups ----------------
+const groupsMissing = (e) => /acc_item_groups|acc_rename_item_group|acc_delete_item_group|schema cache|does not exist|PGRST20|42P01|42883/i.test(`${e.code || ""} ${e.message || ""}`);
+const MIGRATE_18 = "Product groups need migration 018. Run it once in Supabase, then try again.";
+export async function fetchItemGroups(businessId) {
+  try { const rows = await fetchAllPages(() => supabase.from("acc_item_groups").select("name").eq("business_id", businessId).order("name").order("id")); return rows.map((r) => r.name); }
+  catch (e) { if (groupsMissing(e)) return []; throw e; }
+}
+export async function createItemGroup(businessId, name) {
+  const n = String(name || "").trim(); if (!n) throw new Error("Give the group a name.");
+  const { error } = await supabase.from("acc_item_groups").insert({ business_id: businessId, name: n });
+  if (error) { if (/duplicate|unique/i.test(error.message)) throw new Error(`A group named "${n}" already exists.`); if (groupsMissing(error)) throw new Error(MIGRATE_18); throw error; }
+}
+export async function renameItemGroup(businessId, oldName, newName) {
+  const { data, error } = await supabase.rpc("acc_rename_item_group", { p_business: businessId, p_old: oldName, p_new: newName });
+  if (error) { if (groupsMissing(error)) throw new Error(MIGRATE_18); throw new Error(error.message); }
+  return data;
+}
+export async function deleteItemGroup(businessId, name) {
+  const { error } = await supabase.rpc("acc_delete_item_group", { p_business: businessId, p_name: name });
+  if (error) { if (groupsMissing(error)) throw new Error(MIGRATE_18); throw new Error(error.message); }
 }

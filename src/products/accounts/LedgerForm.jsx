@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { inputCls, Field, BackHeader } from "../../shared";
 import { LEDGER_GROUPS, INDIAN_STATES, validateGstin } from "./calc";
+import { ProfilePhoto } from "./Photo";
 
 /** A small note under a GSTIN box: valid (with the state it names) or what looks wrong. */
 export function GstinHint({ value }) {
@@ -11,7 +12,7 @@ export function GstinHint({ value }) {
 
 export function emptyLedger(kind) {
   return { id: null, kind, name: "", group_key: kind === "customer" ? "sundry_debtors" : kind === "vendor" ? "sundry_creditors" : "",
-    opening_balance: 0, opening_side: "Dr", contact_person: "", mobile: "", email: "", gst_type: "unregistered", gstin: "", pan: "",
+    opening_balance: 0, opening_side: "Dr", photo: "", contact_person: "", mobile: "", email: "", gst_type: "unregistered", gstin: "", pan: "",
     msme: "", other_registrations: "", office_no: "", building_name: "", street_name: "", city: "", state: "", country: "India", pin_code: "",
     bank_details: { bank_name: "", account_number: "", ifsc: "" } };
 }
@@ -31,6 +32,7 @@ export function LedgerFormBody({ l, set }) {
           </select>
         </Field>
       )}
+      {isParty && <ProfilePhoto label={l.kind === "vendor" ? "Vendor photograph" : "Customer photograph"} value={l.photo} onChange={(v) => set("photo", v)} />}
       {isParty && (
         <>
           <Field label="Contact person name"><input aria-label="Contact person" className={inputCls} value={l.contact_person} onChange={(e) => set("contact_person", e.target.value)} /></Field>

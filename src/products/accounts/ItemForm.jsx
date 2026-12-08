@@ -1,7 +1,7 @@
 import React, { useState, useRef } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { inputCls, Field, BackHeader, PhotoPicker } from "../../shared";
-import { slugKey } from "./calc";
+import { slugKey , UNITS } from "./calc";
 
 export function emptyItem() {
   return { id: null, item_type: "product", name: "", item_code: "", unit: "", hsn_sac: "", affects_inventory: false, gst_rate: 0, other_taxes: [], attributes: [],
@@ -61,7 +61,7 @@ export function ItemForm({ existing, onCancel, onSave, groups = [], attrNames = 
 
         <div className="grid grid-cols-2 gap-3">
           <Field label="Item number / code"><input className={inputCls} value={it.item_code || ""} onChange={(e) => set("item_code", e.target.value)} /></Field>
-          <Field label="Unit"><input className={inputCls} value={it.unit || ""} onChange={(e) => set("unit", e.target.value)} placeholder="pcs, kg, gm, hr…" /></Field>
+          <Field label="Unit of measurement"><input aria-label="Unit" list="uom-list" className={inputCls} value={it.unit || ""} onChange={(e) => set("unit", e.target.value)} placeholder="pcs, kg, gm, hr…" /><datalist id="uom-list">{UNITS.map((u) => <option key={u} value={u} />)}</datalist></Field>
         </div>
         <div className="grid grid-cols-2 gap-3">
           <Field label="HSN/SAC"><input className={inputCls} value={it.hsn_sac || ""} onChange={(e) => set("hsn_sac", e.target.value)} /></Field>

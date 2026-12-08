@@ -52,7 +52,7 @@ export default function LedgerView({ ledger, vouchers, lines, business, onBack }
   const box = "bg-gray-50 rounded-lg p-3";
   return (
     <div>
-      <BackHeader title={`${ledger.name} — Ledger`} onBack={onBack} />
+      <BackHeader title={`${ledger.name} — Ledger`} onBack={onBack} right={ledger.photo ? <img alt={`Photograph of ${ledger.name}`} src={ledger.photo} className="w-12 h-12 rounded-full object-cover" /> : null} />
       <div className="flex items-end gap-2 flex-wrap mb-4">
         <div className="flex gap-1.5">
           <button onClick={() => preset(thisFy)} className="text-xs border border-gray-300 rounded px-2.5 py-1.5 hover:border-black">This year</button>

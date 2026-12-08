@@ -1454,3 +1454,20 @@ export function financialRatios(st, { salesGross = 0, purchasesGross = 0, days =
     { key: "debtequity", label: "Debt-equity ratio", value: de, unit: "x", status: lower(de, 1, 2), formula: "Loans ÷ owner's funds (capital + profits)", inputs: `₹${debt} ÷ ₹${equity}`, meaning: "How much you owe lenders for each ₹1 of your own money. Below 1 is comfortable." },
   ];
 }
+
+// ======================= product groups, units, product search =======================
+export const UNITS = ["Nos", "Pcs", "Pair", "Set", "Dozen", "Box", "Packet", "Bag", "Bundle", "Roll", "Kg", "Gm", "Mg", "Quintal", "Tonne", "Ltr", "Ml", "Mtr", "Cm", "Sq ft", "Sq mtr", "Carat", "Tola", "Hour", "Day", "Month", "Job", "Service"];
+/** Every product group: the ones you created plus any already typed on a product (spelling and capitals ignored), each with its product count. */
+export function mergeGroups(masterNames, items) {
+  const by = new Map();
+  const add = (n) => { const name = String(n || "").trim(); if (!name) return null; const k = name.toLowerCase(); if (!by.has(k)) by.set(k, { name, count: 0 }); return by.get(k); };
+  (masterNames || []).forEach(add);
+  for (const it of items || []) { const g = add(it.group_name); if (g) g.count++; }
+  return [...by.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+/** Products by name, item code, group, HSN / SAC, unique ID (RFID) or any detail value, best match first. */
+export function searchItems(items, q) {
+  const t = String(q || "").trim(); if (!t) return items;
+  const opts = items.map((i) => ({ id: i.id, label: i.name || "", keywords: [i.item_code, i.group_name, i.hsn_sac, i.rfid, i.unit, i.item_type, ...(i.attributes || []).map((a) => a.value)].filter(Boolean).join(" "), src: i }));
+  return rankOptions(opts, t, 100000).map((o) => o.src);
+}

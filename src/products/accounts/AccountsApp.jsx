@@ -22,12 +22,13 @@ import { downloadBackup } from "./backup";
 import Statements from "./Statements";
 import CrmReport from "./CrmReports";
 import InventoryInsights from "./InventoryInsights";
+import ProductsTab from "./Products";
 import { ItemForm, emptyItem } from "./ItemForm";
 import { LedgerForm, emptyLedger } from "./LedgerForm";
 import {
   computeInvoiceTotals, buildSalesInvoiceLines, buildPurchaseInvoiceLines,
   buildReceiptLines, buildPaymentLines, trialBalance, profitAndLoss, balanceSheet,
-  LEDGER_GROUPS, groupInfo, round2, ENTITY_TYPES, dueRecurringDates, suggestExpenseLedger, confidenceLabel,
+  LEDGER_GROUPS, groupInfo, round2, ENTITY_TYPES, mergeGroups, dueRecurringDates, suggestExpenseLedger, confidenceLabel,
 } from "./calc";
 
 const FONT_STYLE = `
@@ -451,13 +452,18 @@ function LedgersScreen({ ledgers, items, vouchers = [], lines = [], business, bu
   const [editingLedger, setEditingLedger] = useState(null);
   const [editingItem, setEditingItem] = useState(null);
   const [viewing, setViewing] = useState(null);
+  const [groupNames, setGroupNames] = useState([]);
+  const loadGroups = async () => { try { setGroupNames(await api.fetchItemGroups(businessId)); } catch { setGroupNames([]); } };
+  useEffect(() => { loadGroups(); }, [businessId]);
 
   const customers = ledgers.filter((l) => l.kind === "customer");
   const vendors = ledgers.filter((l) => l.kind === "vendor");
   const others = ledgers.filter((l) => l.kind === "other" && !l.system_key);
 
   const saveLedger = async (row) => {
-    try { await api.saveLedger({ ...row, business_id: businessId }); await reload(); showToast("Saved"); setEditingLedger(null); }
+    // a ledger that already has the photograph column sends the photo (or null to remove it); a new one only when it has a photo
+    const payload = { ...row, business_id: businessId }; if (editingLedger && "photo" in editingLedger) payload.photo = row.photo || null;
+    try { await api.saveLedger(payload); await reload(); showToast("Saved"); setEditingLedger(null); }
     catch (e) { showToast(e.message.includes("duplicate") || e.message.includes("unique") ? "That mobile number is already used by another ledger in this business." : e.message); }
   };
   const deleteLedger = async (id) => {
@@ -467,7 +473,12 @@ function LedgersScreen({ ledgers, items, vouchers = [], lines = [], business, bu
     await reload(); showToast("Deleted");
   };
   const saveItemRow = async (row) => {
-    try { await api.saveItem({ ...row, business_id: businessId }); await reload(); showToast("Saved"); setEditingItem(null); }
+    try {
+      await api.saveItem({ ...row, business_id: businessId });
+      const g = String(row.group_name || "").trim();      // a group typed on a product joins the group list (quietly: products still save without the groups table)
+      if (g && !mergeGroups(groupNames, items).some((x) => x.name.toLowerCase() === g.toLowerCase())) { try { await api.createItemGroup(businessId, g); await loadGroups(); } catch { /* the group is still on the product */ } }
+      await reload(); showToast("Saved"); setEditingItem(null);
+    }
     catch (e) { showToast(e.message); }
   };
   const deleteItemRow = async (id) => {
@@ -479,7 +490,7 @@ function LedgersScreen({ ledgers, items, vouchers = [], lines = [], business, bu
 
   if (viewing) return <LedgerView ledger={viewing} vouchers={vouchers} lines={lines} business={business} onBack={() => setViewing(null)} />;
   if (editingLedger) return <LedgerForm existing={editingLedger} onCancel={() => setEditingLedger(null)} onSave={saveLedger} />;
-  if (editingItem) return <ItemForm existing={editingItem} onCancel={() => setEditingItem(null)} onSave={saveItemRow} groups={[...new Set(items.map((i) => i.group_name).filter(Boolean))].sort()} attrNames={[...new Set(items.flatMap((i) => (i.attributes || []).map((a) => a.label)).filter(Boolean))].sort()} />;
+  if (editingItem) return <ItemForm existing={editingItem} onCancel={() => setEditingItem(null)} onSave={saveItemRow} groups={mergeGroups(groupNames, items).map((g) => g.name)} attrNames={[...new Set(items.flatMap((i) => (i.attributes || []).map((a) => a.label)).filter(Boolean))].sort()} />;
 
   const tabs = [["customers", "Customers"], ["vendors", "Vendors"], ["items", "Products & Services"], ["other", "Other Ledgers"]];
 
@@ -490,56 +501,30 @@ function LedgersScreen({ ledgers, items, vouchers = [], lines = [], business, bu
           <button key={k} onClick={() => setTab(k)} className={`pb-2.5 whitespace-nowrap ${tab === k ? "font-semibold border-b-2 border-black" : "text-gray-400"}`}>{label}</button>
         ))}
       </div>
-      {tab === "customers" && <LedgerList rows={customers} onAdd={() => setEditingLedger(emptyLedger("customer"))} onEdit={setEditingLedger} onDelete={deleteLedger} onView={setViewing} empty="No customers yet." />}
-      {tab === "vendors" && <LedgerList rows={vendors} onAdd={() => setEditingLedger(emptyLedger("vendor"))} onEdit={setEditingLedger} onDelete={deleteLedger} onView={setViewing} empty="No vendors yet." />}
+      {tab === "customers" && <LedgerList onOpenLightbox={onOpenLightbox} rows={customers} onAdd={() => setEditingLedger(emptyLedger("customer"))} onEdit={setEditingLedger} onDelete={deleteLedger} onView={setViewing} empty="No customers yet." />}
+      {tab === "vendors" && <LedgerList onOpenLightbox={onOpenLightbox} rows={vendors} onAdd={() => setEditingLedger(emptyLedger("vendor"))} onEdit={setEditingLedger} onDelete={deleteLedger} onView={setViewing} empty="No vendors yet." />}
       {tab === "other" && <LedgerList rows={others} onAdd={() => setEditingLedger(emptyLedger("other"))} onEdit={setEditingLedger} onDelete={deleteLedger} onView={setViewing} empty="No other ledgers yet." showGroup />}
-      {tab === "items" && (
-        <div>
-          <div className="flex justify-end mb-3"><button onClick={() => setEditingItem(emptyItem())} className="bg-black text-white rounded px-3.5 py-2 text-sm font-medium flex items-center gap-1.5"><Plus size={15} /> Add</button></div>
-          {items.length === 0 ? <p className="text-sm text-gray-400 text-center py-10">No products or services yet.</p> : (
-            <div className="space-y-6">
-              {Object.entries(items.reduce((acc, it) => { const g = it.group_name || "Ungrouped"; (acc[g] = acc[g] || []).push(it); return acc; }, {}))
-                .sort(([a], [b]) => (a === "Ungrouped") - (b === "Ungrouped") || a.localeCompare(b))
-                .map(([group, groupItems]) => (
-                <div key={group}>
-                  <h3 className="font-display text-base mb-2 flex items-center gap-2">{group} <span className="text-xs font-body text-gray-400">{groupItems.length} item{groupItems.length > 1 ? "s" : ""}</span></h3>
-                  <div className="grid sm:grid-cols-2 gap-3">
-                    {groupItems.map((it) => (
-                      <div key={it.id} className="bg-white rounded-lg border border-gray-200 p-4 flex gap-3">
-                        {it.image ? <img src={it.image} onClick={() => onOpenLightbox(it.image)} className="w-12 h-12 rounded object-cover cursor-zoom-in" /> : <Package size={28} className="text-gray-300" />}
-                        <div className="flex-1 min-w-0">
-                          <div className="flex justify-between"><span className="font-medium text-sm truncate">{it.name}</span><div className="flex gap-2 shrink-0"><button aria-label={`Edit ${it.name}`} onClick={() => setEditingItem(it)}><Pencil size={13} className="text-gray-400" /></button><button aria-label={`Delete ${it.name}`} onClick={() => deleteItemRow(it.id)}><Trash2 size={13} className="text-gray-400" /></button></div></div>
-                          <div className="text-xs text-gray-400">{it.item_code ? `#${it.item_code} · ` : ""}{it.item_type} · {it.hsn_sac || "no HSN/SAC"} · GST {it.gst_rate}%{Array.isArray(it.other_taxes) && it.other_taxes.length ? ` + ${it.other_taxes.map((t) => `${t.name} ${t.rate}%`).join(", ")}` : ""}</div>
-                          {Array.isArray(it.attributes) && it.attributes.length > 0 && <div className="text-xs text-gray-600 mt-0.5">{it.attributes.map((a) => `${a.label}: ${a.value}${a.show ? "" : " (not on bill)"}`).join(" · ")}</div>}
-                          {it.rfid && <div className="text-xs text-gray-400">RFID: {it.rfid}</div>}
-                          {it.affects_inventory && <div className="text-xs text-gray-400">Stock: {it.opening_qty} {it.unit}</div>}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+      {tab === "items" && <ProductsTab items={items} groupNames={groupNames} businessId={businessId} showToast={showToast} onOpenLightbox={onOpenLightbox} onAdd={() => setEditingItem(emptyItem())} onEdit={setEditingItem} onDelete={deleteItemRow} onGroupsChanged={async () => { await loadGroups(); await reload(); }} />}
     </div>
   );
 }
 
-function LedgerList({ rows, onAdd, onEdit, onDelete, onView, empty, showGroup }) {
+function LedgerList({ rows, onAdd, onEdit, onDelete, onView, empty, showGroup, onOpenLightbox }) {
   return (
     <div>
       <div className="flex justify-end mb-3"><button onClick={onAdd} className="bg-black text-white rounded px-3.5 py-2 text-sm font-medium flex items-center gap-1.5"><Plus size={15} /> Add</button></div>
       {rows.length === 0 ? <p className="text-sm text-gray-400 text-center py-10">{empty}</p> : (
         <div className="grid sm:grid-cols-2 gap-3">
           {rows.map((l) => (
-            <div key={l.id} className="bg-white rounded-lg border border-gray-200 p-4">
-              <div className="flex justify-between"><span className="font-medium text-sm">{l.name}</span><div className="flex gap-2"><button onClick={() => onEdit(l)}><Pencil size={13} className="text-gray-400" /></button><button onClick={() => onDelete(l.id)}><Trash2 size={13} className="text-gray-400" /></button></div></div>
+            <div key={l.id} className="bg-white rounded-lg border border-gray-200 p-4 flex gap-3">
+              {l.photo && <img alt={`Photograph of ${l.name}`} src={l.photo} onClick={() => onOpenLightbox?.(l.photo)} className="w-12 h-12 rounded-full object-cover cursor-zoom-in shrink-0" />}
+              <div className="flex-1 min-w-0">
+              <div className="flex justify-between"><span className="font-medium text-sm">{l.name}</span><div className="flex gap-2"><button aria-label={`Edit ${l.name}`} onClick={() => onEdit(l)}><Pencil size={13} className="text-gray-400" /></button><button aria-label={`Delete ${l.name}`} onClick={() => onDelete(l.id)}><Trash2 size={13} className="text-gray-400" /></button></div></div>
               <div className="text-xs text-gray-400">{l.mobile || "—"} {l.email ? `· ${l.email}` : ""}</div>
               {showGroup && <div className="text-xs text-gray-400">{groupInfo(l.group_key).name}</div>}
               <div className="text-xs text-gray-400">Opening: {inr(l.opening_balance)} {l.opening_side}</div>
               {onView && <button aria-label={`View ledger of ${l.name}`} onClick={() => onView(l)} className="mt-2 text-xs text-blue-700 font-medium flex items-center gap-1"><BookOpen size={12} /> View ledger</button>}
+              </div>
             </div>
           ))}
         </div>
