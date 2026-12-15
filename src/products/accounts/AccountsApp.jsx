@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   LayoutDashboard, Users, Truck, Package, BookOpen, Receipt, ShoppingCart, FileText,
-  ArrowLeft, LogOut, Plus, Trash2, Pencil, X, Building2, ChevronDown, AlertTriangle, Settings as SettingsIcon, Menu, ClipboardList, Clock, Landmark,
+  ArrowLeft, LogOut, Plus, Trash2, Pencil, X, Building2, ChevronDown, AlertTriangle, Settings as SettingsIcon, Menu, ClipboardList, Clock, Landmark, Upload,
 } from "lucide-react";
 import { supabase } from "../../supabaseClient";
 import { LOGO_DATA_URI } from "../../logo";
@@ -23,6 +23,7 @@ import Statements from "./Statements";
 import CrmReport from "./CrmReports";
 import InventoryInsights from "./InventoryInsights";
 import ProductsTab from "./Products";
+import ImportScreen from "./Import";
 import { ItemForm, emptyItem } from "./ItemForm";
 import { LedgerForm, emptyLedger } from "./LedgerForm";
 import {
@@ -204,6 +205,7 @@ export default function AccountsApp() {
     { id: "journal", label: "Journal", icon: ClipboardList },
     { id: "banking", label: "Banking", icon: Landmark },
     { id: "timesheets", label: "Timesheets", icon: Clock },
+    { id: "import", label: "Import", icon: Upload },
     { id: "reports", label: "Reports", icon: LayoutDashboard },
     { id: "settings", label: "Settings", icon: SettingsIcon },
     { id: "profile", label: "Business Profile", icon: Building2 },
@@ -252,6 +254,7 @@ export default function AccountsApp() {
           {screen === "purchases" && <PurchasesScreen pendingOpen={pendingOpen} clearPending={() => setPendingOpen(null)} lines={lines} allocations={allocations} goSettings={() => setScreen("settings")} businessId={businessId} ledgers={ledgers} items={items} vouchers={vouchers} business={business} reload={loadBusinessData} showToast={showToast} onOpenLightbox={setLightboxUrl} />}
           {screen === "journal" && <JournalScreen businessId={businessId} ledgers={ledgers} vouchers={vouchers} lines={lines} business={business} reload={loadBusinessData} showToast={showToast} />}
           {screen === "banking" && <BankingScreen businessId={businessId} ledgers={ledgers} vouchers={vouchers} lines={lines} business={business} reload={loadBusinessData} showToast={showToast} />}
+          {screen === "import" && <ImportScreen businessId={businessId} ledgers={ledgers} items={items} vouchers={vouchers} business={business} reload={loadBusinessData} showToast={showToast} />}
           {screen === "timesheets" && <TimesheetsScreen businessId={businessId} ledgers={ledgers} reload={loadBusinessData} showToast={showToast} />}
           {screen === "reports" && <ReportsScreen items={items} voucherItems={voucherItems} ledgers={ledgers} lines={lines} vouchers={vouchers} allocations={allocations} business={business} onOpenVoucher={openVoucher} />}
           {screen === "settings" && <SettingsScreen business={business} businessId={businessId} showToast={showToast} reloadBusinesses={loadBusinesses} />}
