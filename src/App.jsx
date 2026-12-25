@@ -1,3 +1,4 @@
+import UserRequests from "./products/accounts/UserRequests";
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import {
   LayoutDashboard, Users, HandCoins, Wallet, FileBarChart2, UserCog,
@@ -2074,6 +2075,7 @@ function AdminScreen() {
           );
         })}
       </div>
+      <UserRequests />
     </div>
   );
 }
