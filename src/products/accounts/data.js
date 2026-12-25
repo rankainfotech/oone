@@ -310,3 +310,34 @@ export async function deleteItemGroup(businessId, name) {
   const { error } = await supabase.rpc("acc_delete_item_group", { p_business: businessId, p_name: name });
   if (error) { if (groupsMissing(error)) throw new Error(MIGRATE_18); throw new Error(error.message); }
 }
+
+// ---------------- Company users and roles ----------------
+const MIGRATE_19 = "Users and roles need migration 019. Run it once in Supabase, then try again.";
+const membersMissing = (e) => /acc_members|acc_invite_member|acc_claim_invitations|acc_update_member|acc_remove_member|acc_decide_member|schema cache|does not exist|PGRST20|42P01|42883/i.test(`${e.code || ""} ${e.message || ""}`);
+const memberError = (e) => (membersMissing(e) ? new Error(MIGRATE_19) : new Error(e.message));
+/** An invited person claims their access after signing in with the e-mail they were invited on. */
+export async function claimInvitations() { const { data, error } = await supabase.rpc("acc_claim_invitations"); if (error) throw memberError(error); return data; }
+/** The businesses the signed-in person has been given access to, with their permissions. */
+export async function fetchMyMemberships(userId) {
+  const { data, error } = await supabase.from("acc_members").select("*").eq("user_id", userId).eq("status", "active");
+  if (error) { if (membersMissing(error)) return []; throw error; }
+  return data || [];
+}
+export async function fetchMembers(businessId) {
+  const { data, error } = await supabase.from("acc_members").select("*").eq("business_id", businessId).order("created_at");
+  if (error) throw memberError(error); return data || [];
+}
+export async function inviteMember(businessId, email, name, permissions) {
+  const { data, error } = await supabase.rpc("acc_invite_member", { p_business: businessId, p_email: email, p_name: name || null, p_permissions: permissions });
+  if (error) throw memberError(error); return data;
+}
+export async function updateMember(id, permissions, enabled) {
+  const { error } = await supabase.rpc("acc_update_member", { p_id: id, p_permissions: permissions ?? null, p_enabled: enabled ?? null });
+  if (error) throw memberError(error);
+}
+export async function removeMember(id) { const { error } = await supabase.rpc("acc_remove_member", { p_id: id }); if (error) throw memberError(error); }
+export async function decideMember(id, approve) { const { error } = await supabase.rpc("acc_decide_member", { p_id: id, p_approve: !!approve }); if (error) throw memberError(error); }
+export async function fetchPendingMemberRequests() {
+  const { data, error } = await supabase.from("acc_members").select("*, acc_businesses(name)").eq("status", "pending_approval").order("created_at");
+  if (error) { if (membersMissing(error)) return []; throw error; } return data || [];
+}

@@ -514,6 +514,7 @@ export function gstNumberProblem(no) {
 }
 /** Turns raw database errors into something a shop owner can act on. */
 export function friendlyDbError(message, voucherNo) {
+  if (/row-level security|violates row.level|permission denied/i.test(String(message || ""))) return "You do not have permission to do this. Please ask the owner of the business.";
   const m = String(message || "");
   if (/acc_vouchers_no_uq|duplicate key value/i.test(m) && /voucher/i.test(m)) return `The number ${voucherNo || ""} is already used. Type a different number, or choose "Use automatic number".`.replace("  ", " ");
   return m;

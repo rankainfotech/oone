@@ -2,6 +2,7 @@ import React, { useState, useMemo } from "react";
 import { Plus, Pencil, Trash2, Package, Search, Check, X } from "lucide-react";
 import * as api from "./data";
 import { inputCls } from "../../shared";
+import { useAccess } from "./AccessContext";
 import { mergeGroups, searchItems } from "./calc";
 
 /** Manage groups: create one before it has any product, rename it (its products follow), delete it when it is empty. */
@@ -37,6 +38,7 @@ function GroupManager({ groups, businessId, showToast, onChanged }) {
 
 /** Products & services: search by name, item code or group, filter by group, and manage the groups. */
 export default function ProductsTab({ items, groupNames, businessId, showToast, onOpenLightbox, onAdd, onEdit, onDelete, onGroupsChanged }) {
+  const { can } = useAccess(); const canAdd = can("inventory", "create"), canEdit = can("inventory", "edit"), canDel = can("inventory", "delete");
   const [q, setQ] = useState(""); const [chip, setChip] = useState("all"); const [managing, setManaging] = useState(false);
   const groups = useMemo(() => mergeGroups(groupNames, items), [groupNames, items]);
   const canon = (n) => groups.find((g) => g.name.toLowerCase() === String(n || "").trim().toLowerCase())?.name || "";
@@ -49,7 +51,7 @@ export default function ProductsTab({ items, groupNames, businessId, showToast, 
     <div key={it.id} className="bg-white rounded-lg border border-gray-200 p-4 flex gap-3">
       {it.image ? <img src={it.image} onClick={() => onOpenLightbox(it.image)} className="w-12 h-12 rounded object-cover cursor-zoom-in" /> : <Package size={28} className="text-gray-300" />}
       <div className="flex-1 min-w-0">
-        <div className="flex justify-between"><span className="font-medium text-sm truncate">{it.name}</span><div className="flex gap-2 shrink-0"><button aria-label={`Edit ${it.name}`} onClick={() => onEdit(it)}><Pencil size={13} className="text-gray-400" /></button><button aria-label={`Delete ${it.name}`} onClick={() => onDelete(it.id)}><Trash2 size={13} className="text-gray-400" /></button></div></div>
+        <div className="flex justify-between"><span className="font-medium text-sm truncate">{it.name}</span><div className="flex gap-2 shrink-0">{canEdit && <button aria-label={`Edit ${it.name}`} onClick={() => onEdit(it)}><Pencil size={13} className="text-gray-400" /></button>}{canDel && <button aria-label={`Delete ${it.name}`} onClick={() => onDelete(it.id)}><Trash2 size={13} className="text-gray-400" /></button>}</div></div>
         <div className="text-xs text-gray-400">{it.item_code ? `#${it.item_code} · ` : ""}{it.item_type} · {it.hsn_sac || "no HSN/SAC"} · GST {it.gst_rate}%{Array.isArray(it.other_taxes) && it.other_taxes.length ? ` + ${it.other_taxes.map((t) => `${t.name} ${t.rate}%`).join(", ")}` : ""}</div>
         {Array.isArray(it.attributes) && it.attributes.length > 0 && <div className="text-xs text-gray-600 mt-0.5">{it.attributes.map((a) => `${a.label}: ${a.value}${a.show ? "" : " (not on bill)"}`).join(" · ")}</div>}
         {it.rfid && <div className="text-xs text-gray-400">RFID: {it.rfid}</div>}
@@ -61,8 +63,8 @@ export default function ProductsTab({ items, groupNames, businessId, showToast, 
     <div>
       <div className="flex items-center gap-2 mb-3 flex-wrap">
         <div className="relative flex-1 min-w-[12rem]"><Search size={15} className="absolute left-3 top-3 text-gray-400" /><input aria-label="Search products" className={inputCls + " !pl-9"} placeholder="Search by name, item code or group…" value={q} onChange={(e) => setQ(e.target.value)} /></div>
-        <button onClick={() => setManaging((m) => !m)} aria-pressed={managing} className="border border-gray-300 rounded px-3 py-2 text-sm hover:border-black">Manage groups</button>
-        <button onClick={onAdd} className="bg-black text-white rounded px-3.5 py-2 text-sm font-medium flex items-center gap-1.5"><Plus size={15} /> Add</button>
+        {canAdd && <button onClick={() => setManaging((m) => !m)} aria-pressed={managing} className="border border-gray-300 rounded px-3 py-2 text-sm hover:border-black">Manage groups</button>}
+        {canAdd && <button onClick={onAdd} className="bg-black text-white rounded px-3.5 py-2 text-sm font-medium flex items-center gap-1.5"><Plus size={15} /> Add</button>}
       </div>
       {managing && <GroupManager groups={groups} businessId={businessId} showToast={showToast} onChanged={onGroupsChanged} />}
       {(groups.length > 0 || items.length > 0) && (

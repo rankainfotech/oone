@@ -3,6 +3,7 @@ import { Plus, Trash2 } from "lucide-react";
 import * as api from "./data";
 import { todayISO, inr, inputCls, Field, BackHeader } from "../../shared";
 import { CreatablePicker, Modal } from "./invoiceParts";
+import { useAccess } from "./AccessContext";
 import { validateJournal, journalLines, groupInfo, round2 } from "./calc";
 
 const fmt = (n) => (Number(n) || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -154,6 +155,7 @@ function JournalForm({ businessId, ledgers, existing, existingLines, business, o
 }
 
 export default function JournalScreen({ businessId, ledgers, vouchers, lines, business, reload, showToast }) {
+  const { can } = useAccess(); const canCreate = can("journal", "create"), canDelete = can("journal", "delete");
   const [mode, setMode] = useState("list");
   const [editing, setEditing] = useState(null);
   const journals = vouchers.filter((v) => v.vtype === "journal");
@@ -167,7 +169,7 @@ export default function JournalScreen({ businessId, ledgers, vouchers, lines, bu
   if (mode === "form") return <JournalForm key={editing?.id || "new"} businessId={businessId} ledgers={ledgers} existing={editing} existingLines={editing ? lines.filter((l) => l.voucher_id === editing.id) : []} business={business} onCancel={() => { setMode("list"); setEditing(null); }} onSaved={done} showToast={showToast} />;
   return (
     <div>
-      <div className="flex items-center justify-between mb-4"><h2 className="font-display text-xl">Journal Entries</h2><button onClick={() => { setEditing(null); setMode("form"); }} className="bg-black text-white rounded px-3.5 py-2 text-sm font-medium flex items-center gap-1.5"><Plus size={15} /> New Journal</button></div>
+      <div className="flex items-center justify-between mb-4"><h2 className="font-display text-xl">Journal Entries</h2>{canCreate && <button onClick={() => { setEditing(null); setMode("form"); }} className="bg-black text-white rounded px-3.5 py-2 text-sm font-medium flex items-center gap-1.5"><Plus size={15} /> New Journal</button>}</div>
       {journals.length === 0 ? <p className="text-sm text-gray-400 text-center py-10">No journal entries yet. Use one for adjustments that are not a sale, purchase, receipt or payment.</p> : (
         <div className="overflow-x-auto"><table className="w-full text-sm">
           <thead><tr className="text-left text-xs text-gray-400 border-b border-gray-200"><th className="py-2 pr-2">Date</th><th className="py-2 pr-2">No.</th><th className="py-2 pr-2">Ledgers</th><th className="py-2 pr-2">Narration</th><th className="py-2 pr-2 text-right">Amount</th><th /></tr></thead>
@@ -176,7 +178,7 @@ export default function JournalScreen({ businessId, ledgers, vouchers, lines, bu
               <td className="py-2.5 pr-2 whitespace-nowrap">{v.vdate}</td><td className="py-2.5 pr-2">{v.voucher_no}</td>
               <td className="py-2.5 pr-2 text-xs text-gray-600">{[...new Set(lines.filter((l) => l.voucher_id === v.id).map((l) => nameOf(l.ledger_id)))].join(", ")}</td>
               <td className="py-2.5 pr-2 text-gray-500">{v.narration}</td><td className="py-2.5 pr-2 text-right tabnum">{inr(totalOf(v))}</td>
-              <td className="py-2.5 text-right" onClick={(e) => e.stopPropagation()}><button aria-label={`Delete ${v.voucher_no}`} onClick={() => remove(v)} className="text-gray-300 hover:text-red-600"><Trash2 size={14} /></button></td>
+              <td className="py-2.5 text-right" onClick={(e) => e.stopPropagation()}>{canDelete && <button aria-label={`Delete ${v.voucher_no}`} onClick={() => remove(v)} className="text-gray-300 hover:text-red-600"><Trash2 size={14} /></button>}</td>
             </tr>))}</tbody>
         </table></div>
       )}

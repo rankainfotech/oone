@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   LayoutDashboard, Users, Truck, Package, BookOpen, Receipt, ShoppingCart, FileText,
-  ArrowLeft, LogOut, Plus, Trash2, Pencil, X, Building2, ChevronDown, AlertTriangle, Settings as SettingsIcon, Menu, ClipboardList, Clock, Landmark, Upload,
+  ArrowLeft, LogOut, Plus, Trash2, Pencil, X, Building2, ChevronDown, AlertTriangle, Settings as SettingsIcon, Menu, ClipboardList, Clock, Landmark, Upload, UserCog,
 } from "lucide-react";
 import { supabase } from "../../supabaseClient";
 import { LOGO_DATA_URI } from "../../logo";
@@ -24,6 +24,9 @@ import CrmReport from "./CrmReports";
 import InventoryInsights from "./InventoryInsights";
 import ProductsTab from "./Products";
 import ImportScreen from "./Import";
+import UsersScreen from "./Users";
+import { AccessContext, useAccess } from "./AccessContext";
+import { OWNER_ONLY, hasModule, menuAllowed, canDo, firstAllowedScreen } from "./access";
 import { ItemForm, emptyItem } from "./ItemForm";
 import { LedgerForm, emptyLedger } from "./LedgerForm";
 import {
@@ -44,6 +47,7 @@ export default function AccountsApp() {
   const [session, setSession] = useState(undefined);
   const [profile, setProfile] = useState(null);
   const [tenant, setTenant] = useState(null);
+  const [memberships, setMemberships] = useState([]);
   const [entitlement, setEntitlement] = useState(undefined);
   const [businesses, setBusinesses] = useState(null);
   const [businessId, setBusinessId] = useState(null);
@@ -79,7 +83,7 @@ export default function AccountsApp() {
   useEffect(() => {
     if (authKey === "loading") return;
     if (authKey === "none") {
-      setProfile(null); setTenant(null); setEntitlement(undefined); setBusinesses(null); setBusinessId(null); setBootError("");
+      setProfile(null); setTenant(null); setMemberships([]); setEntitlement(undefined); setBusinesses(null); setBusinessId(null); setBootError("");
       return;
     }
     setBootError(""); setProfile(null); setEntitlement(undefined); setBusinesses(null); setBusinessId(null);
@@ -89,9 +93,12 @@ export default function AccountsApp() {
         if (error) throw error;
         setProfile(prof);
         setTenant(prof.tenants);
+        try { await api.claimInvitations(); } catch { /* users and roles may not be set up yet */ }
+        let mem = []; try { mem = await api.fetchMyMemberships(session.user.id); } catch { mem = []; }
+        setMemberships(mem);
         if (prof.is_super_admin) { setEntitlement({ status: "active", max_businesses: 999 }); return; }
         const ent = await api.fetchAccountsEntitlement(prof.tenant_id);
-        setEntitlement(ent || null);
+        setEntitlement(mem.length ? { ...(ent || {}), status: "active", max_businesses: ent?.max_businesses ?? 0 } : ent || null);   // an invited person uses the owner's business and needs no subscription of their own
       } catch (e) {
         setBootError(e.message || "Could not load your account.");
       }
@@ -130,6 +137,16 @@ export default function AccountsApp() {
     const ent = await api.fetchAccountsEntitlement(tenant.id);
     setEntitlement(ent);
   };
+
+  // a person who has been given only some areas lands on one they may open
+  useEffect(() => {
+    if (!businessId) return;
+    const m = memberships.find((x) => x.business_id === businessId && x.status === "active");
+    const acc = m ? { owner: false, permissions: m.permissions || {} } : { owner: true, permissions: {} };
+    const ids = ["dashboard", "sales", "paymentsReceipts", "purchases", "ledgers", "journal", "banking", "timesheets", "import", "reports", "settings", "profile", "users"];
+    const allowed = (id) => menuAllowed(acc, id);
+    if (!allowed(screen)) setScreen(firstAllowedScreen(acc, ids) || "dashboard");
+  }, [businessId, memberships]);
 
   if (session === null) return <><style>{FONT_STYLE}</style><AccountsAuth /></>;
   if (bootError) {
@@ -187,6 +204,10 @@ export default function AccountsApp() {
   }
 
   const business = businesses.find((b) => b.id === businessId);
+  const myMembership = memberships.find((m) => m.business_id === businessId && m.status === "active");
+  const access = myMembership ? { owner: false, permissions: myMembership.permissions || {} } : { owner: true, permissions: {} };
+  const accessCtx = { access, can: (m, a) => canDo(access, m, a) };
+  const screenAllowed = (id) => menuAllowed(access, id);
   const openVoucher = (v) => {
     const full = vouchers.find((x) => x.id === v.id) || v;
     const t = full.vtype;
@@ -196,7 +217,7 @@ export default function AccountsApp() {
     else if (["expense", "debit_note"].includes(t)) setScreen("purchases");
     else if (t === "other_income") setScreen("sales");
   };
-  const navItems = [
+  const allNav = [
     { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
     { id: "sales", label: "Sales", icon: Receipt },
     { id: "paymentsReceipts", label: "Payments & Receipts", icon: FileText },
@@ -209,9 +230,12 @@ export default function AccountsApp() {
     { id: "reports", label: "Reports", icon: LayoutDashboard },
     { id: "settings", label: "Settings", icon: SettingsIcon },
     { id: "profile", label: "Business Profile", icon: Building2 },
+    { id: "users", label: "Users", icon: UserCog },
   ];
+  const navItems = allNav.filter((n) => screenAllowed(n.id));
 
   return (
+    <AccessContext.Provider value={accessCtx}>
     <div className="min-h-screen font-body bg-white text-gray-900">
       <style>{FONT_STYLE}</style>
       {lightboxUrl && <Lightbox url={lightboxUrl} onClose={() => setLightboxUrl(null)} />}
@@ -252,6 +276,8 @@ export default function AccountsApp() {
           {screen === "sales" && <SalesScreen pendingOpen={pendingOpen} clearPending={() => setPendingOpen(null)} goSettings={() => setScreen("settings")} businessId={businessId} ledgers={ledgers} items={items} vouchers={vouchers} lines={lines} allocations={allocations} business={business} reload={loadBusinessData} showToast={showToast} onOpenLightbox={setLightboxUrl} />}
           {screen === "paymentsReceipts" && <PaymentsReceiptsScreen lines={lines} businessId={businessId} ledgers={ledgers} vouchers={vouchers} allocations={allocations} business={business} reload={loadBusinessData} showToast={showToast} />}
           {screen === "purchases" && <PurchasesScreen pendingOpen={pendingOpen} clearPending={() => setPendingOpen(null)} lines={lines} allocations={allocations} goSettings={() => setScreen("settings")} businessId={businessId} ledgers={ledgers} items={items} vouchers={vouchers} business={business} reload={loadBusinessData} showToast={showToast} onOpenLightbox={setLightboxUrl} />}
+          {navItems.length === 0 && <p role="status" className="text-sm text-gray-500 py-16 text-center">You have not been given access to anything yet. Please ask the owner of the business.</p>}
+          {screen === "users" && access.owner && <UsersScreen business={business} showToast={showToast} />}
           {screen === "journal" && <JournalScreen businessId={businessId} ledgers={ledgers} vouchers={vouchers} lines={lines} business={business} reload={loadBusinessData} showToast={showToast} />}
           {screen === "banking" && <BankingScreen businessId={businessId} ledgers={ledgers} vouchers={vouchers} lines={lines} business={business} reload={loadBusinessData} showToast={showToast} />}
           {screen === "import" && <ImportScreen businessId={businessId} ledgers={ledgers} items={items} vouchers={vouchers} business={business} reload={loadBusinessData} showToast={showToast} />}
@@ -265,6 +291,7 @@ export default function AccountsApp() {
       </div>
 
     </div>
+    </AccessContext.Provider>
   );
 }
 
@@ -495,24 +522,28 @@ function LedgersScreen({ ledgers, items, vouchers = [], lines = [], business, bu
   if (editingLedger) return <LedgerForm existing={editingLedger} onCancel={() => setEditingLedger(null)} onSave={saveLedger} />;
   if (editingItem) return <ItemForm existing={editingItem} onCancel={() => setEditingItem(null)} onSave={saveItemRow} groups={mergeGroups(groupNames, items).map((g) => g.name)} attrNames={[...new Set(items.flatMap((i) => (i.attributes || []).map((a) => a.label)).filter(Boolean))].sort()} />;
 
-  const tabs = [["customers", "Customers"], ["vendors", "Vendors"], ["items", "Products & Services"], ["other", "Other Ledgers"]];
+  // a person sees only the tabs they may use (Products & Services belong to the Products permission, the rest to Ledgers)
+  const { access: myAccess } = useAccess();
+  const tabs = [["customers", "Customers"], ["vendors", "Vendors"], ["items", "Products & Services"], ["other", "Other Ledgers"]].filter(([k]) => (k === "items" ? hasModule(myAccess, "inventory") : hasModule(myAccess, "ledgers")));
+  const shownTab = tabs.some(([k]) => k === tab) ? tab : tabs[0]?.[0];
 
   return (
     <div>
       <div className="flex gap-4 border-b border-gray-200 mb-5 text-sm overflow-x-auto">
         {tabs.map(([k, label]) => (
-          <button key={k} onClick={() => setTab(k)} className={`pb-2.5 whitespace-nowrap ${tab === k ? "font-semibold border-b-2 border-black" : "text-gray-400"}`}>{label}</button>
+          <button key={k} onClick={() => setTab(k)} className={`pb-2.5 whitespace-nowrap ${shownTab === k ? "font-semibold border-b-2 border-black" : "text-gray-400"}`}>{label}</button>
         ))}
       </div>
-      {tab === "customers" && <LedgerList onOpenLightbox={onOpenLightbox} rows={customers} onAdd={() => setEditingLedger(emptyLedger("customer"))} onEdit={setEditingLedger} onDelete={deleteLedger} onView={setViewing} empty="No customers yet." />}
-      {tab === "vendors" && <LedgerList onOpenLightbox={onOpenLightbox} rows={vendors} onAdd={() => setEditingLedger(emptyLedger("vendor"))} onEdit={setEditingLedger} onDelete={deleteLedger} onView={setViewing} empty="No vendors yet." />}
-      {tab === "other" && <LedgerList rows={others} onAdd={() => setEditingLedger(emptyLedger("other"))} onEdit={setEditingLedger} onDelete={deleteLedger} onView={setViewing} empty="No other ledgers yet." showGroup />}
-      {tab === "items" && <ProductsTab items={items} groupNames={groupNames} businessId={businessId} showToast={showToast} onOpenLightbox={onOpenLightbox} onAdd={() => setEditingItem(emptyItem())} onEdit={setEditingItem} onDelete={deleteItemRow} onGroupsChanged={async () => { await loadGroups(); await reload(); }} />}
+      {shownTab === "customers" && <LedgerList onOpenLightbox={onOpenLightbox} rows={customers} onAdd={() => setEditingLedger(emptyLedger("customer"))} onEdit={setEditingLedger} onDelete={deleteLedger} onView={setViewing} empty="No customers yet." />}
+      {shownTab === "vendors" && <LedgerList onOpenLightbox={onOpenLightbox} rows={vendors} onAdd={() => setEditingLedger(emptyLedger("vendor"))} onEdit={setEditingLedger} onDelete={deleteLedger} onView={setViewing} empty="No vendors yet." />}
+      {shownTab === "other" && <LedgerList rows={others} onAdd={() => setEditingLedger(emptyLedger("other"))} onEdit={setEditingLedger} onDelete={deleteLedger} onView={setViewing} empty="No other ledgers yet." showGroup />}
+      {shownTab === "items" && <ProductsTab items={items} groupNames={groupNames} businessId={businessId} showToast={showToast} onOpenLightbox={onOpenLightbox} onAdd={() => setEditingItem(emptyItem())} onEdit={setEditingItem} onDelete={deleteItemRow} onGroupsChanged={async () => { await loadGroups(); await reload(); }} />}
     </div>
   );
 }
 
 function LedgerList({ rows, onAdd, onEdit, onDelete, onView, empty, showGroup, onOpenLightbox }) {
+  const { can } = useAccess();
   return (
     <div>
       <div className="flex justify-end mb-3"><button onClick={onAdd} className="bg-black text-white rounded px-3.5 py-2 text-sm font-medium flex items-center gap-1.5"><Plus size={15} /> Add</button></div>
@@ -522,7 +553,7 @@ function LedgerList({ rows, onAdd, onEdit, onDelete, onView, empty, showGroup, o
             <div key={l.id} className="bg-white rounded-lg border border-gray-200 p-4 flex gap-3">
               {l.photo && <img alt={`Photograph of ${l.name}`} src={l.photo} onClick={() => onOpenLightbox?.(l.photo)} className="w-12 h-12 rounded-full object-cover cursor-zoom-in shrink-0" />}
               <div className="flex-1 min-w-0">
-              <div className="flex justify-between"><span className="font-medium text-sm">{l.name}</span><div className="flex gap-2"><button aria-label={`Edit ${l.name}`} onClick={() => onEdit(l)}><Pencil size={13} className="text-gray-400" /></button><button aria-label={`Delete ${l.name}`} onClick={() => onDelete(l.id)}><Trash2 size={13} className="text-gray-400" /></button></div></div>
+              <div className="flex justify-between"><span className="font-medium text-sm">{l.name}</span><div className="flex gap-2">{can("ledgers", "edit") && <button aria-label={`Edit ${l.name}`} onClick={() => onEdit(l)}><Pencil size={13} className="text-gray-400" /></button>}{can("ledgers", "delete") && <button aria-label={`Delete ${l.name}`} onClick={() => onDelete(l.id)}><Trash2 size={13} className="text-gray-400" /></button>}</div></div>
               <div className="text-xs text-gray-400">{l.mobile || "—"} {l.email ? `· ${l.email}` : ""}</div>
               {showGroup && <div className="text-xs text-gray-400">{groupInfo(l.group_key).name}</div>}
               <div className="text-xs text-gray-400">Opening: {inr(l.opening_balance)} {l.opening_side}</div>
@@ -606,7 +637,7 @@ function VoucherListScreen({ title, vouchers, ledgers, onOpenNew, newLabel, extr
     <div>
       <div className="flex items-center justify-between mb-4">
         <h2 className="font-display text-xl">{title}</h2>
-        <div className="flex gap-2">{extraButtons}<button onClick={onOpenNew} className="bg-black text-white rounded px-3.5 py-2 text-sm font-medium flex items-center gap-1.5"><Plus size={15} /> {newLabel}</button></div>
+        <div className="flex gap-2">{extraButtons}{onOpenNew && <button onClick={onOpenNew} className="bg-black text-white rounded px-3.5 py-2 text-sm font-medium flex items-center gap-1.5"><Plus size={15} /> {newLabel}</button>}</div>
       </div>
       {vouchers.length === 0 ? <p className="text-sm text-gray-400 text-center py-10">Nothing recorded yet.</p> : (
         <div className="overflow-x-auto">
@@ -671,6 +702,7 @@ function OoneLoader({ label = "Loading", fullscreen = true }) {
 }
 
 function SalesScreen({ businessId, ledgers, items, vouchers, lines, allocations, business, reload, showToast, onOpenLightbox, goSettings, pendingOpen, clearPending }) {
+  const { can } = useAccess(); const canCreate = can("sales", "create"), canDelete = can("sales", "delete");
   const [mode, setMode] = useState("list");
   const [tab, setTab] = useState("invoices"); // invoices | proforma  (kept apart: a proforma is not a sale)
   const [cfg, setCfg] = useState(null);
@@ -717,8 +749,8 @@ function SalesScreen({ businessId, ledgers, items, vouchers, lines, allocations,
       <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
         <h2 className="font-display text-xl">Sales</h2>
         <div className="flex gap-2">
-          <button onClick={() => { setOtherEditing(null); setMode("otherIncome"); }} className="border border-gray-300 rounded px-3 py-2 text-sm">Record Other Income</button>
-          <button onClick={() => (isOi ? (setOtherEditing(null), setMode("otherIncome")) : openNew(isPf ? "proforma_invoice" : isCn ? "credit_note" : "sales_invoice"))} className="bg-black text-white rounded px-3.5 py-2 text-sm font-medium flex items-center gap-1.5"><Plus size={15} /> {isPf ? "New Proforma" : isCn ? "New Credit Note" : isOi ? "New Other Income" : "New Invoice"}</button>
+          {canCreate && <button onClick={() => { setOtherEditing(null); setMode("otherIncome"); }} className="border border-gray-300 rounded px-3 py-2 text-sm">Record Other Income</button>}
+          {canCreate && <button onClick={() => (isOi ? (setOtherEditing(null), setMode("otherIncome")) : openNew(isPf ? "proforma_invoice" : isCn ? "credit_note" : "sales_invoice"))} className="bg-black text-white rounded px-3.5 py-2 text-sm font-medium flex items-center gap-1.5"><Plus size={15} /> {isPf ? "New Proforma" : isCn ? "New Credit Note" : isOi ? "New Other Income" : "New Invoice"}</button>}
         </div>
       </div>
       <div className="flex gap-4 border-b border-gray-200 mb-3 text-sm">
@@ -744,7 +776,7 @@ function SalesScreen({ businessId, ledgers, items, vouchers, lines, allocations,
                   <td className="py-2.5 pr-2 text-right tabnum">{inr(v.total)}</td>
                   <td className="py-2.5 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                     {v.vtype === "proforma_invoice" && !conv && m.status !== "draft" && <button disabled={busyId === v.id} onClick={() => convert(v)} className="text-xs text-blue-700 underline mr-3">Convert to Tax Invoice</button>}
-                    {!conv && <button aria-label={`Delete ${v.voucher_no}`} onClick={() => remove(v)} className="text-gray-300 hover:text-red-600"><Trash2 size={14} /></button>}
+                    {!conv && canDelete && <button aria-label={`Delete ${v.voucher_no}`} onClick={() => remove(v)} className="text-gray-300 hover:text-red-600"><Trash2 size={14} /></button>}
                   </td>
                 </tr>
               );
@@ -765,6 +797,7 @@ function outstandingInvoices(vouchers, allocations, partyId) {
 }
 
 function PaymentsReceiptsScreen({ businessId, ledgers, vouchers, allocations, lines = [], business, reload, showToast }) {
+  const { can } = useAccess();
   const [mode, setMode] = useState("list");
   const [editing, setEditing] = useState(null);
   const prVouchers = vouchers.filter((v) => ["receipt", "payment"].includes(v.vtype));
@@ -774,7 +807,7 @@ function PaymentsReceiptsScreen({ businessId, ledgers, vouchers, allocations, li
     try { await api.deleteVoucher(v.id); await reload(); showToast("Deleted"); } catch (e) { showToast(e.message); }
   };
   if (mode === "form") return <ReceiptPaymentForm key={editing?.id || "new"} existing={editing} lines={lines} businessId={businessId} ledgers={ledgers} vouchers={vouchers} allocations={allocations} business={business} reload={reload} onCancel={() => { setMode("list"); setEditing(null); }} onSaved={done} showToast={showToast} />;
-  return <VoucherListScreen title="Payments & Receipts" vouchers={prVouchers} ledgers={ledgers} onOpenNew={() => { setEditing(null); setMode("form"); }} newLabel="New Entry" onOpen={(v) => { setEditing(v); setMode("form"); }} onDelete={remove} />;
+  return <VoucherListScreen title="Payments & Receipts" vouchers={prVouchers} ledgers={ledgers} onOpenNew={can("payments", "create") ? () => { setEditing(null); setMode("form"); } : undefined} newLabel="New Entry" onOpen={(v) => { setEditing(v); setMode("form"); }} onDelete={can("payments", "delete") ? remove : undefined} />;
 }
 
 function ReceiptPaymentForm({ businessId, ledgers, vouchers, allocations, business, onCancel, onSaved, showToast, reload, existing = null, lines = [] }) {
@@ -916,6 +949,7 @@ function ExpenseForm({ businessId, ledgers, vouchers, business, onCancel, onSave
 }
 
 function PurchasesScreen({ businessId, ledgers, items, vouchers, lines, allocations, business, reload, showToast, onOpenLightbox, goSettings, pendingOpen, clearPending }) {
+  const { can } = useAccess(); const canCreate = can("purchases", "create"), canDelete = can("purchases", "delete");
   const [mode, setMode] = useState("list"); // list | bill | expense | debit
   const [cfg, setCfg] = useState(null);
   const [expenseEditing, setExpenseEditing] = useState(null);
@@ -957,11 +991,11 @@ function PurchasesScreen({ businessId, ledgers, items, vouchers, lines, allocati
     <div>
       <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
         <h2 className="font-display text-xl">Purchases</h2>
-        <div className="flex gap-2">
+        {canCreate && <div className="flex gap-2">
           <button onClick={() => { setExpenseEditing(null); setMode("expense"); }} className="border border-gray-300 rounded px-3 py-2 text-sm">Expense</button>
           <button onClick={() => openNew("debit_note")} className="border border-gray-300 rounded px-3 py-2 text-sm">Debit Note</button>
           <button onClick={() => openNew()} className="bg-black text-white rounded px-3.5 py-2 text-sm font-medium flex items-center gap-1.5"><Plus size={15} /> New Purchase Invoice</button>
-        </div>
+        </div>}
       </div>
       {rows.length === 0 ? <p className="text-sm text-gray-400 text-center py-10">No purchases recorded yet.</p> : (
         <div className="overflow-x-auto">
@@ -977,7 +1011,7 @@ function PurchasesScreen({ businessId, ledgers, items, vouchers, lines, allocati
                   <td className="py-2.5 pr-2">{nameOf(v.party_ledger_id)}</td>
                   <td className="py-2.5 pr-2">{st && <span className={`text-[10px] font-medium px-2 py-0.5 rounded-full ${st.cls}`}>{st.label}</span>}</td>
                   <td className="py-2.5 pr-2 text-right tabnum">{inr(v.total)}</td>
-                  <td className="py-2.5 text-right" onClick={(e) => e.stopPropagation()}><button disabled={busyId === v.id} aria-label={`Delete ${v.voucher_no}`} onClick={() => remove(v)} className="text-gray-300 hover:text-red-600"><Trash2 size={14} /></button></td>
+                  <td className="py-2.5 text-right" onClick={(e) => e.stopPropagation()}>{canDelete && <button disabled={busyId === v.id} aria-label={`Delete ${v.voucher_no}`} onClick={() => remove(v)} className="text-gray-300 hover:text-red-600"><Trash2 size={14} /></button>}</td>
                 </tr>
               );
             })}</tbody>

@@ -4,6 +4,7 @@ import * as XLSX from "xlsx";
 import * as api from "./data";
 import { todayISO, inputCls, Field, BackHeader } from "../../shared";
 import { PartyPicker } from "./Invoice";
+import { useAccess } from "./AccessContext";
 import { PeriodBar, initialPeriod, periodLabel } from "./PeriodBar";
 import { round2, safeFileName } from "./calc";
 
@@ -11,6 +12,7 @@ const blank = () => ({ id: null, tdate: todayISO(), project: "", task: "", user_
 const dmy = (s) => (s ? s.split("-").reverse().join("-") : "");
 
 export default function TimesheetsScreen({ businessId, ledgers, reload, showToast }) {
+  const { can } = useAccess(); const canCreate = can("timesheets", "create"), canDelete = can("timesheets", "delete");
   const [rows, setRows] = useState(null);
   const [editing, setEditing] = useState(null);
   const [period, setPeriod] = useState(initialPeriod());
@@ -72,7 +74,7 @@ export default function TimesheetsScreen({ businessId, ledgers, reload, showToas
       <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
         <h2 className="font-display text-xl">Timesheets</h2>
         <div className="flex gap-2"><button onClick={download} className="border border-gray-300 rounded px-3 py-2 text-sm flex items-center gap-1.5 hover:border-black"><Download size={14} /> Excel</button>
-          <button onClick={() => setEditing(blank())} className="bg-black text-white rounded px-3.5 py-2 text-sm font-medium flex items-center gap-1.5"><Plus size={15} /> Log time</button></div>
+          {canCreate && <button onClick={() => setEditing(blank())} className="bg-black text-white rounded px-3.5 py-2 text-sm font-medium flex items-center gap-1.5"><Plus size={15} /> Log time</button>}</div>
       </div>
       <div className="flex items-start justify-between gap-3 flex-wrap mb-4">
         <PeriodBar value={period} onChange={setPeriod} />
@@ -92,7 +94,7 @@ export default function TimesheetsScreen({ businessId, ledgers, reload, showToas
                 <td className="py-2.5 pr-2 whitespace-nowrap">{dmy(r.tdate)}</td><td className="py-2.5 pr-2">{r.project || "—"}{r.task && <div className="text-xs text-gray-400">{r.task}</div>}</td>
                 <td className="py-2.5 pr-2">{r.user_name || "—"}</td><td className="py-2.5 pr-2">{nameOf(r.customer_ledger_id) || "—"}</td>
                 <td className="py-2.5 pr-2 text-right tabnum">{Number(r.hours)}{!r.billable && <span className="ml-1 text-[10px] text-gray-400">non-billable</span>}</td>
-                <td className="py-2.5 text-right" onClick={(e) => e.stopPropagation()}><button aria-label={`Delete entry ${dmy(r.tdate)}`} onClick={() => remove(r)} className="text-gray-300 hover:text-red-600"><Trash2 size={14} /></button></td>
+                <td className="py-2.5 text-right" onClick={(e) => e.stopPropagation()}>{canDelete && <button aria-label={`Delete entry ${dmy(r.tdate)}`} onClick={() => remove(r)} className="text-gray-300 hover:text-red-600"><Trash2 size={14} /></button>}</td>
               </tr>))}</tbody>
           </table></div>
           <h3 className="font-display text-base mt-6 mb-2">Hours by project</h3>
